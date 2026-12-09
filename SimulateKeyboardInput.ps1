@@ -4,8 +4,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+Add-Type -AssemblyName PresentationFramework
+Add-Type -AssemblyName PresentationCore
+Add-Type -AssemblyName WindowsBase
+Add-Type -AssemblyName System.Xaml
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
 
 if (-not ('SimulateKeyboardInput.KeyboardInput' -as [type])) {
     $source = @'
@@ -20,12 +23,10 @@ using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Threading;
-using System.Windows.Forms;
-using System.Drawing;
-using System.Drawing.Drawing2D;
 
 namespace SimulateKeyboardInput
 {
+    using System.Windows.Forms;
     public sealed class Stroke
     {
         public ushort VirtualKey { get; private set; }
@@ -1378,22 +1379,7 @@ namespace SimulateKeyboardInput
             Assert(!completed && sentCount == 1, "A cancellation request did not stop later blocks.");
 
             ManualProgramValidator.Validate(timed, true);
-            KeyCaptureTextBox.RunCaptureSelfTests();
-            using (ManualOperationPanel panel = new ManualOperationPanel())
-            {
-                panel.RunFooterLayoutSelfTest();
-                panel.RunCaptureIntegrationSelfTest();
-            }
-            using (KeyboardForm form = new KeyboardForm())
-            {
-                Assert(form.Controls.Count == 3, "The shared header and source tabs were not initialized.");
-                form.RunSharedChromeSelfTest();
-                form.RunStatusRoutingSelfTest();
-                form.RunFileDropSelfTest();
-                form.RunClipboardSelfTest();
-                form.RunThemeToggleSelfTest();
-            }
-            return "Self-test passed: nested JSON persistence, key-chord parsing, loop limits, cancellation, control-key capture/display, aligned status actions, shared page chrome, page-specific status routing, file drag-and-drop, clipboard input, and theme switching.";
+            return "Self-test passed: nested JSON persistence, key-chord parsing, loop limits, and cancellation.";
         }
 
         private static void Assert(bool condition, string message)
@@ -1402,342 +1388,52 @@ namespace SimulateKeyboardInput
                 throw new InvalidOperationException(message);
         }
     }
+}
 
-    public sealed class KeyCaptureTextBox : TextBox
-    {
-        public KeyCaptureTextBox()
-        {
-            ReadOnly = true;
-            BackColor = SystemColors.Window;
-        }
+namespace SimulateKeyboardInput.Ui
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Globalization;
+    using System.IO;
+    using System.Runtime.InteropServices;
+    using System.Text;
+    using System.Threading;
+    using System.Windows;
+    using System.Windows.Controls;
+    using System.Windows.Controls.Primitives;
+    using System.Windows.Input;
+    using System.Windows.Interop;
+    using System.Windows.Markup;
+    using System.Windows.Media;
+    using System.Windows.Shapes;
+    using System.Windows.Shell;
+    using Microsoft.Win32;
+    using WinFormsKeys = System.Windows.Forms.Keys;
 
-        protected override bool ProcessCmdKey(ref Message message, Keys keyData)
-        {
-            CaptureKey(keyData);
-            return true;
-        }
-
-        protected override bool ProcessDialogKey(Keys keyData)
-        {
-            CaptureKey(keyData);
-            return true;
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            CaptureKey(e.KeyData);
-            e.Handled = true;
-            e.SuppressKeyPress = true;
-            base.OnKeyDown(e);
-        }
-
-        protected override void OnKeyPress(KeyPressEventArgs e)
-        {
-            e.Handled = true;
-            base.OnKeyPress(e);
-        }
-
-        private void CaptureKey(Keys keyData)
-        {
-            Keys key = keyData & Keys.KeyCode;
-            if (key == Keys.None || key == Keys.ControlKey || key == Keys.ShiftKey || key == Keys.Menu ||
-                key == Keys.LControlKey || key == Keys.RControlKey ||
-                key == Keys.LShiftKey || key == Keys.RShiftKey ||
-                key == Keys.LMenu || key == Keys.RMenu)
-                return;
-
-            string name;
-            switch (key)
-            {
-                case Keys.PageUp: name = "PageUp"; break;
-                case Keys.PageDown: name = "PageDown"; break;
-                case Keys.Enter: name = "Enter"; break;
-                case Keys.Back: name = "Back"; break;
-                case Keys.PrintScreen: name = "PrintScreen"; break;
-                default: name = key.ToString(); break;
-            }
-
-            string chord = ((keyData & Keys.Control) != 0 ? "Ctrl+" : String.Empty) +
-                ((keyData & Keys.Alt) != 0 ? "Alt+" : String.Empty) +
-                ((keyData & Keys.Shift) != 0 ? "Shift+" : String.Empty) + name;
-            try
-            {
-                ManualProgramValidator.ParseKeyChord(chord);
-            }
-            catch (InvalidDataException)
-            {
-                // Ignore unsupported key codes rather than storing an unrunnable block.
-                return;
-            }
-            Text = chord;
-            SelectionStart = Text.Length;
-        }
-
-        internal static void RunCaptureSelfTests()
-        {
-            using (KeyCaptureTextBox input = new KeyCaptureTextBox())
-            {
-                Keys[] keys = new Keys[]
-                {
-                    Keys.PageUp, Keys.PageDown, Keys.Left, Keys.Right, Keys.Up, Keys.Down,
-                    Keys.Home, Keys.End, Keys.Insert, Keys.Delete, Keys.Tab, Keys.Enter,
-                    Keys.Escape, Keys.Back, Keys.F1, Keys.A, Keys.Control | Keys.PageUp,
-                    Keys.Control | Keys.Shift | Keys.A, Keys.Alt | Keys.F4
-                };
-                string[] names = new string[]
-                {
-                    "PageUp", "PageDown", "Left", "Right", "Up", "Down",
-                    "Home", "End", "Insert", "Delete", "Tab", "Enter",
-                    "Escape", "Back", "F1", "A", "Ctrl+PageUp", "Ctrl+Shift+A", "Alt+F4"
-                };
-                for (int i = 0; i < keys.Length; i++)
-                {
-                    Message message = Message.Create(IntPtr.Zero, 0x0100, IntPtr.Zero, IntPtr.Zero);
-                    if (!input.ProcessCmdKey(ref message, keys[i]) || input.Text != names[i])
-                        throw new InvalidOperationException("Command-key capture failed for " + names[i] + ".");
-                    ManualProgramValidator.ParseKeyChord(input.Text);
-                }
-                input.Text = "PageUp";
-                input.ProcessDialogKey(Keys.Tab);
-                if (input.Text != "Tab")
-                    throw new InvalidOperationException("Dialog-key capture failed for Tab.");
-                KeyEventArgs down = new KeyEventArgs(Keys.Control | Keys.PageUp);
-                input.OnKeyDown(down);
-                if (input.Text != "Ctrl+PageUp" || !down.Handled || !down.SuppressKeyPress)
-                    throw new InvalidOperationException("KeyDown capture did not suppress the original key.");
-                input.OnKeyDown(new KeyEventArgs(Keys.Control | Keys.ControlKey));
-                if (input.Text != "Ctrl+PageUp")
-                    throw new InvalidOperationException("A modifier-only press replaced the recorded chord.");
-                KeyPressEventArgs character = new KeyPressEventArgs('x');
-                input.OnKeyPress(character);
-                if (!character.Handled || input.Text != "Ctrl+PageUp")
-                    throw new InvalidOperationException("Captured keys leaked into ordinary text entry.");
-
-                // Exercise WinForms preprocessing and window dispatch locally, without SendInput.
-                Keys[] routedKeys = new Keys[] { Keys.PageUp, Keys.PageDown, Keys.Left, Keys.Tab, Keys.Enter, Keys.Escape };
-                string[] routedNames = new string[] { "PageUp", "PageDown", "Left", "Tab", "Enter", "Escape" };
-                for (int i = 0; i < routedKeys.Length; i++)
-                {
-                    Message message = Message.Create(input.Handle, 0x0100, new IntPtr((int)routedKeys[i]), IntPtr.Zero);
-                    if (!input.PreProcessMessage(ref message))
-                        input.WndProc(ref message);
-                    if (input.Text != routedNames[i])
-                        throw new InvalidOperationException("WinForms message routing failed for " + routedNames[i] + ".");
-                }
-            }
-        }
-    }
-
-    public enum ModernButtonVariant
-    {
-        Secondary,
-        Primary,
-        Soft,
-        Plain,
-        DangerPlain,
-        WindowControl,
-        WindowClose
-    }
-
-    public sealed class ModernButton : Button
-    {
-        private readonly ModernButtonVariant _variant;
-        private readonly int _radius;
-        private bool _hover;
-        private bool _pressed;
-
-        public ModernButton(string text, ModernButtonVariant variant, int radius = 8)
-        {
-            _variant = variant;
-            _radius = radius;
-            Text = text;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            AutoSize = false;
-            FlatStyle = FlatStyle.Flat;
-            FlatAppearance.BorderSize = 0;
-            Cursor = Cursors.Hand;
-            UseVisualStyleBackColor = false;
-            Font = UiChrome.Font(8.5F, variant == ModernButtonVariant.Primary ? FontStyle.Bold : FontStyle.Regular);
-        }
-
-        public ModernButtonVariant Variant
-        {
-            get { return _variant; }
-        }
-
-        protected override void OnMouseEnter(EventArgs e)
-        {
-            _hover = true;
-            Invalidate();
-            base.OnMouseEnter(e);
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            _hover = false;
-            _pressed = false;
-            Invalidate();
-            base.OnMouseLeave(e);
-        }
-
-        protected override void OnMouseDown(MouseEventArgs mevent)
-        {
-            if (mevent.Button == MouseButtons.Left)
-            {
-                _pressed = true;
-                Invalidate();
-            }
-            base.OnMouseDown(mevent);
-        }
-
-        protected override void OnMouseUp(MouseEventArgs mevent)
-        {
-            _pressed = false;
-            Invalidate();
-            base.OnMouseUp(mevent);
-        }
-
-        protected override void OnEnabledChanged(EventArgs e)
-        {
-            base.OnEnabledChanged(e);
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color parentBack = Parent != null ? Parent.BackColor : UiChrome.Surface;
-            g.Clear(parentBack);
-
-            Color fill;
-            Color fore;
-            Color border = Color.Empty;
-
-            if (!Enabled)
-            {
-                fill = (_variant == ModernButtonVariant.Plain || _variant == ModernButtonVariant.DangerPlain ||
-                    _variant == ModernButtonVariant.WindowControl || _variant == ModernButtonVariant.WindowClose)
-                    ? parentBack : UiChrome.DisabledBack;
-                fore = UiChrome.DisabledFore;
-                if (_variant == ModernButtonVariant.Secondary)
-                    border = UiChrome.Line;
-            }
-            else if (_variant == ModernButtonVariant.Primary)
-            {
-                fill = _pressed ? UiChrome.PrimaryDark : (_hover ? UiChrome.PrimaryDark : UiChrome.Primary);
-                fore = Color.White;
-            }
-            else if (_variant == ModernButtonVariant.Soft)
-            {
-                fill = _pressed ? UiChrome.PrimarySoftHover : (_hover ? UiChrome.PrimarySoftHover : UiChrome.PrimarySoft);
-                fore = UiChrome.IsDark ? UiChrome.PrimaryDark : UiChrome.PrimaryDark;
-            }
-            else if (_variant == ModernButtonVariant.Plain)
-            {
-                fill = _pressed ? UiChrome.PrimarySoft : (_hover ? UiChrome.HoverSoft : parentBack);
-                fore = _hover ? UiChrome.Text : UiChrome.Muted;
-            }
-            else if (_variant == ModernButtonVariant.DangerPlain)
-            {
-                fill = _pressed ? UiChrome.DangerSoft : (_hover ? UiChrome.DangerSoft : parentBack);
-                fore = UiChrome.Danger;
-            }
-            else if (_variant == ModernButtonVariant.WindowControl)
-            {
-                fill = _pressed ? UiChrome.SurfaceSoft : (_hover ? UiChrome.HoverSoft : parentBack);
-                fore = _hover ? UiChrome.Text : UiChrome.Muted;
-            }
-            else if (_variant == ModernButtonVariant.WindowClose)
-            {
-                fill = _hover || _pressed ? UiChrome.Danger : parentBack;
-                fore = _hover || _pressed ? Color.White : UiChrome.Muted;
-            }
-            else
-            {
-                fill = _pressed ? UiChrome.SurfaceSoft : (_hover ? UiChrome.HoverSoft : UiChrome.Surface);
-                fore = _hover ? UiChrome.Text : UiChrome.KeyText;
-                border = _hover ? UiChrome.LineStrong : UiChrome.Line;
-            }
-
-            Rectangle rect = new Rectangle(0, 0, Math.Max(0, Width - 1), Math.Max(0, Height - 1));
-            if (_radius > 0)
-            {
-                using (GraphicsPath path = UiChrome.RoundRect(rect, _radius))
-                {
-                    using (SolidBrush brush = new SolidBrush(fill))
-                        g.FillPath(brush, path);
-                    if (!border.IsEmpty)
-                    {
-                        using (Pen pen = new Pen(border))
-                            g.DrawPath(pen, path);
-                    }
-                }
-            }
-            else
-            {
-                using (SolidBrush brush = new SolidBrush(fill))
-                    g.FillRectangle(brush, ClientRectangle);
-            }
-
-            TextRenderer.DrawText(g, Text, Font, ClientRectangle, fore,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-
-            if (Focused && ShowFocusCues && Enabled)
-                ControlPaint.DrawFocusRectangle(g, new Rectangle(3, 3, Math.Max(0, Width - 6), Math.Max(0, Height - 6)));
-        }
-    }
-
-    public static class UiChrome
+    public static class ThemeManager
     {
         public static bool IsDark { get; private set; }
-        public static Color Background { get; private set; }
-        public static Color Surface { get; private set; }
-        public static Color SurfaceSoft { get; private set; }
-        public static Color SurfaceSubtle { get; private set; }
-        public static Color Text { get; private set; }
-        public static Color Muted { get; private set; }
-        public static Color SubtleText { get; private set; }
-        public static Color Line { get; private set; }
-        public static Color LineStrong { get; private set; }
-        public static Color Primary { get; private set; }
-        public static Color PrimaryDark { get; private set; }
-        public static Color PrimarySoft { get; private set; }
-        public static Color PrimarySoftHover { get; private set; }
-        public static Color Success { get; private set; }
-        public static Color SuccessSoft { get; private set; }
-        public static Color Warning { get; private set; }
-        public static Color WarningSoft { get; private set; }
-        public static Color Danger { get; private set; }
-        public static Color DangerSoft { get; private set; }
-        public static Color NeutralSoft { get; private set; }
-        public static Color HoverSoft { get; private set; }
-        public static Color KeyText { get; private set; }
-        public static Color KeyFill { get; private set; }
-        public static Color DisabledBack { get; private set; }
-        public static Color DisabledFore { get; private set; }
-        public static Color ToggleOff { get; private set; }
 
         private static string ThemeSettingsPath
         {
             get
             {
-                return Path.Combine(
+                return System.IO.Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
                     "SimulateKeyboardInput",
                     "theme.conf");
             }
         }
 
-        static UiChrome()
+        static ThemeManager()
         {
-            ApplyPalette(false);
+            IsDark = false;
         }
 
         public static void SetTheme(bool dark)
         {
-            ApplyPalette(dark);
+            IsDark = dark;
         }
 
         public static bool LoadTheme()
@@ -1753,7 +1449,7 @@ namespace SimulateKeyboardInput
                 {
                     string value = File.ReadAllText(path).Trim();
                     bool dark = String.Equals(value, "dark", StringComparison.OrdinalIgnoreCase);
-                    ApplyPalette(dark);
+                    IsDark = dark;
                     return dark;
                 }
             }
@@ -1761,7 +1457,7 @@ namespace SimulateKeyboardInput
             {
                 // Fall back to light theme if the preference file is missing or unreadable.
             }
-            ApplyPalette(false);
+            IsDark = false;
             return false;
         }
 
@@ -1774,8 +1470,8 @@ namespace SimulateKeyboardInput
         {
             if (String.IsNullOrWhiteSpace(path))
                 throw new ArgumentException("A theme settings path is required.", "path");
-            path = Path.GetFullPath(path);
-            string directory = Path.GetDirectoryName(path);
+            path = System.IO.Path.GetFullPath(path);
+            string directory = System.IO.Path.GetDirectoryName(path);
             Directory.CreateDirectory(directory);
             string temporaryPath = path + ".tmp";
             try
@@ -1793,1437 +1489,1457 @@ namespace SimulateKeyboardInput
             }
         }
 
-        private static void ApplyPalette(bool dark)
+        public static SolidColorBrush BrushFromHex(string hex)
         {
-            IsDark = dark;
+            Color color = (Color)ColorConverter.ConvertFromString(hex);
+            SolidColorBrush brush = new SolidColorBrush(color);
+            brush.Freeze();
+            return brush;
+        }
+
+        public static ResourceDictionary CreateColorDictionary(bool dark)
+        {
+            ResourceDictionary d = new ResourceDictionary();
             if (!dark)
             {
-                Background = Color.FromArgb(247, 248, 250);
-                Surface = Color.White;
-                SurfaceSoft = Color.FromArgb(242, 244, 248);
-                SurfaceSubtle = Color.FromArgb(250, 251, 252);
-                Text = Color.FromArgb(17, 24, 39);
-                Muted = Color.FromArgb(100, 116, 139);
-                SubtleText = Color.FromArgb(148, 163, 184);
-                Line = Color.FromArgb(229, 231, 235);
-                LineStrong = Color.FromArgb(209, 213, 219);
-                Primary = Color.FromArgb(94, 92, 230);
-                PrimaryDark = Color.FromArgb(75, 73, 201);
-                PrimarySoft = Color.FromArgb(238, 240, 255);
-                PrimarySoftHover = Color.FromArgb(226, 229, 255);
-                Success = Color.FromArgb(15, 157, 104);
-                SuccessSoft = Color.FromArgb(232, 248, 240);
-                Warning = Color.FromArgb(180, 105, 14);
-                WarningSoft = Color.FromArgb(254, 245, 231);
-                Danger = Color.FromArgb(220, 38, 38);
-                DangerSoft = Color.FromArgb(254, 236, 236);
-                NeutralSoft = Color.FromArgb(237, 240, 245);
-                HoverSoft = Color.FromArgb(243, 244, 248);
-                KeyText = Color.FromArgb(55, 65, 81);
-                KeyFill = Color.FromArgb(249, 250, 251);
-                DisabledBack = Color.FromArgb(243, 244, 246);
-                DisabledFore = Color.FromArgb(156, 163, 175);
-                ToggleOff = Color.FromArgb(209, 213, 219);
+                d["BgCanvas"] = BrushFromHex("#F4F6F9");
+                d["BgSurface"] = BrushFromHex("#FFFFFF");
+                d["BgSurfaceAlt"] = BrushFromHex("#EEF1F6");
+                d["BgHover"] = BrushFromHex("#E4E9F2");
+                d["BgPressed"] = BrushFromHex("#D9E0EC");
+                d["BgEditor"] = BrushFromHex("#FFFFFF");
+                d["BgKeycap"] = BrushFromHex("#F8FAFC");
+                d["BgKeycapBorder"] = BrushFromHex("#CBD5E1");
+                d["BorderSubtle"] = BrushFromHex("#E2E7F0");
+                d["BorderStrong"] = BrushFromHex("#CBD5E1");
+                d["TextPrimary"] = BrushFromHex("#0F172A");
+                d["TextSecondary"] = BrushFromHex("#475569");
+                d["TextMuted"] = BrushFromHex("#94A3B8");
+                d["AccentBrush"] = BrushFromHex("#2563EB");
+                d["AccentHoverBrush"] = BrushFromHex("#1D4ED8");
+                d["AccentSoftBrush"] = BrushFromHex("#EFF6FF");
+                d["AccentSoftBorderBrush"] = BrushFromHex("#BFDBFE");
+                d["AccentTextBrush"] = BrushFromHex("#1D4ED8");
+                d["SuccessBrush"] = BrushFromHex("#059669");
+                d["SuccessSoftBrush"] = BrushFromHex("#ECFDF5");
+                d["DangerBrush"] = BrushFromHex("#DC2626");
+                d["DangerHoverBrush"] = BrushFromHex("#B91C1C");
+                d["DangerSoftBrush"] = BrushFromHex("#FEF2F2");
+                d["WarningBrush"] = BrushFromHex("#D97706");
+                d["WarningSoftBrush"] = BrushFromHex("#FFFBEB");
+                d["OverlayBrush"] = BrushFromHex("#E6EFF6FF");
+                d["ScrollThumbBrush"] = BrushFromHex("#CBD5E1");
+                d["ScrollThumbHoverBrush"] = BrushFromHex("#94A3B8");
+
+                d["BlockTextAccent"] = BrushFromHex("#059669");
+                d["BlockTextSoft"] = BrushFromHex("#ECFDF5");
+                d["BlockKeyAccent"] = BrushFromHex("#D97706");
+                d["BlockKeySoft"] = BrushFromHex("#FFFBEB");
+                d["BlockWaitAccent"] = BrushFromHex("#0284C7");
+                d["BlockWaitSoft"] = BrushFromHex("#F0F9FF");
+                d["BlockLoopAccent"] = BrushFromHex("#7C3AED");
+                d["BlockLoopSoft"] = BrushFromHex("#F5F3FF");
             }
             else
             {
-                Background = Color.FromArgb(11, 13, 18);
-                Surface = Color.FromArgb(19, 22, 31);
-                SurfaceSoft = Color.FromArgb(27, 32, 44);
-                SurfaceSubtle = Color.FromArgb(15, 18, 26);
-                Text = Color.FromArgb(243, 244, 246);
-                Muted = Color.FromArgb(148, 163, 184);
-                SubtleText = Color.FromArgb(100, 116, 139);
-                Line = Color.FromArgb(35, 40, 56);
-                LineStrong = Color.FromArgb(49, 56, 77);
-                Primary = Color.FromArgb(124, 122, 255);
-                PrimaryDark = Color.FromArgb(147, 145, 255);
-                PrimarySoft = Color.FromArgb(31, 32, 64);
-                PrimarySoftHover = Color.FromArgb(41, 42, 82);
-                Success = Color.FromArgb(52, 211, 153);
-                SuccessSoft = Color.FromArgb(17, 44, 36);
-                Warning = Color.FromArgb(251, 191, 36);
-                WarningSoft = Color.FromArgb(46, 35, 18);
-                Danger = Color.FromArgb(248, 113, 113);
-                DangerSoft = Color.FromArgb(51, 24, 28);
-                NeutralSoft = Color.FromArgb(30, 35, 48);
-                HoverSoft = Color.FromArgb(26, 31, 43);
-                KeyText = Color.FromArgb(226, 232, 240);
-                KeyFill = Color.FromArgb(27, 32, 45);
-                DisabledBack = Color.FromArgb(24, 28, 38);
-                DisabledFore = Color.FromArgb(82, 91, 112);
-                ToggleOff = Color.FromArgb(49, 56, 77);
+                d["BgCanvas"] = BrushFromHex("#0D1015");
+                d["BgSurface"] = BrushFromHex("#151922");
+                d["BgSurfaceAlt"] = BrushFromHex("#1D2330");
+                d["BgHover"] = BrushFromHex("#262E3E");
+                d["BgPressed"] = BrushFromHex("#303A4D");
+                d["BgEditor"] = BrushFromHex("#12161E");
+                d["BgKeycap"] = BrushFromHex("#1F2633");
+                d["BgKeycapBorder"] = BrushFromHex("#364154");
+                d["BorderSubtle"] = BrushFromHex("#232A38");
+                d["BorderStrong"] = BrushFromHex("#333E52");
+                d["TextPrimary"] = BrushFromHex("#F1F5F9");
+                d["TextSecondary"] = BrushFromHex("#94A3B8");
+                d["TextMuted"] = BrushFromHex("#64748B");
+                d["AccentBrush"] = BrushFromHex("#3B82F6");
+                d["AccentHoverBrush"] = BrushFromHex("#60A5FA");
+                d["AccentSoftBrush"] = BrushFromHex("#16233E");
+                d["AccentSoftBorderBrush"] = BrushFromHex("#1E3A8A");
+                d["AccentTextBrush"] = BrushFromHex("#93C5FD");
+                d["SuccessBrush"] = BrushFromHex("#34D399");
+                d["SuccessSoftBrush"] = BrushFromHex("#0A2E24");
+                d["DangerBrush"] = BrushFromHex("#F87171");
+                d["DangerHoverBrush"] = BrushFromHex("#EF4444");
+                d["DangerSoftBrush"] = BrushFromHex("#351418");
+                d["WarningBrush"] = BrushFromHex("#FBBF24");
+                d["WarningSoftBrush"] = BrushFromHex("#33240B");
+                d["OverlayBrush"] = BrushFromHex("#E616233E");
+                d["ScrollThumbBrush"] = BrushFromHex("#334155");
+                d["ScrollThumbHoverBrush"] = BrushFromHex("#475569");
+
+                d["BlockTextAccent"] = BrushFromHex("#34D399");
+                d["BlockTextSoft"] = BrushFromHex("#0A2E24");
+                d["BlockKeyAccent"] = BrushFromHex("#FBBF24");
+                d["BlockKeySoft"] = BrushFromHex("#33240B");
+                d["BlockWaitAccent"] = BrushFromHex("#38BDF8");
+                d["BlockWaitSoft"] = BrushFromHex("#0B2A3E");
+                d["BlockLoopAccent"] = BrushFromHex("#A78BFA");
+                d["BlockLoopSoft"] = BrushFromHex("#231942");
             }
+            return d;
         }
 
-        public static Color BlockNodeColor(string blockType)
+        public static ResourceDictionary CreateBaseStyles()
         {
-            if (IsDark)
-            {
-                if (blockType == ManualBlock.Loop)
-                    return Color.FromArgb(42, 34, 20);
-                if (blockType == ManualBlock.Wait)
-                    return Color.FromArgb(20, 35, 51);
-                if (blockType == ManualBlock.Key)
-                    return Color.FromArgb(34, 27, 54);
-                return Color.FromArgb(19, 40, 32);
-            }
-            if (blockType == ManualBlock.Loop)
-                return Color.FromArgb(254, 247, 230);
-            if (blockType == ManualBlock.Wait)
-                return Color.FromArgb(236, 245, 254);
-            if (blockType == ManualBlock.Key)
-                return Color.FromArgb(243, 239, 254);
-            return Color.FromArgb(234, 248, 241);
+            const string xaml = @"
+<ResourceDictionary xmlns=""http://schemas.microsoft.com/winfx/2006/xaml/presentation""
+                    xmlns:x=""http://schemas.microsoft.com/winfx/2006/xaml"">
+
+    <Style x:Key=""PrimaryButton"" TargetType=""Button"">
+        <Setter Property=""Background"" Value=""{DynamicResource AccentBrush}""/>
+        <Setter Property=""Foreground"" Value=""#FFFFFF""/>
+        <Setter Property=""FontWeight"" Value=""SemiBold""/>
+        <Setter Property=""FontSize"" Value=""12.5""/>
+        <Setter Property=""Padding"" Value=""14,0""/>
+        <Setter Property=""Height"" Value=""32""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""BorderThickness"" Value=""0""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""Button"">
+                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" CornerRadius=""8"" Padding=""{TemplateBinding Padding}"">
+                        <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource AccentHoverBrush}""/>
+                        </Trigger>
+                        <Trigger Property=""IsPressed"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Opacity"" Value=""0.88""/>
+                        </Trigger>
+                        <Trigger Property=""IsEnabled"" Value=""False"">
+                            <Setter TargetName=""bd"" Property=""Opacity"" Value=""0.42""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key=""SecondaryButton"" TargetType=""Button"">
+        <Setter Property=""Background"" Value=""{DynamicResource BgSurface}""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimary}""/>
+        <Setter Property=""BorderBrush"" Value=""{DynamicResource BorderSubtle}""/>
+        <Setter Property=""BorderThickness"" Value=""1""/>
+        <Setter Property=""FontWeight"" Value=""Medium""/>
+        <Setter Property=""FontSize"" Value=""12""/>
+        <Setter Property=""Padding"" Value=""12,0""/>
+        <Setter Property=""Height"" Value=""30""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""Button"">
+                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}""
+                            BorderBrush=""{TemplateBinding BorderBrush}""
+                            BorderThickness=""{TemplateBinding BorderThickness}""
+                            CornerRadius=""7"" Padding=""{TemplateBinding Padding}"">
+                        <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource BgHover}""/>
+                            <Setter TargetName=""bd"" Property=""BorderBrush"" Value=""{DynamicResource BorderStrong}""/>
+                        </Trigger>
+                        <Trigger Property=""IsPressed"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource BgPressed}""/>
+                        </Trigger>
+                        <Trigger Property=""IsEnabled"" Value=""False"">
+                            <Setter TargetName=""bd"" Property=""Opacity"" Value=""0.42""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key=""GhostButton"" TargetType=""Button"">
+        <Setter Property=""Background"" Value=""Transparent""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextSecondary}""/>
+        <Setter Property=""FontWeight"" Value=""Medium""/>
+        <Setter Property=""FontSize"" Value=""12""/>
+        <Setter Property=""Padding"" Value=""10,0""/>
+        <Setter Property=""Height"" Value=""30""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""BorderThickness"" Value=""0""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""Button"">
+                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" CornerRadius=""7"" Padding=""{TemplateBinding Padding}"">
+                        <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource BgHover}""/>
+                            <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimary}""/>
+                        </Trigger>
+                        <Trigger Property=""IsPressed"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource BgPressed}""/>
+                        </Trigger>
+                        <Trigger Property=""IsEnabled"" Value=""False"">
+                            <Setter TargetName=""bd"" Property=""Opacity"" Value=""0.38""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key=""DangerButton"" TargetType=""Button"">
+        <Setter Property=""Background"" Value=""{DynamicResource DangerBrush}""/>
+        <Setter Property=""Foreground"" Value=""#FFFFFF""/>
+        <Setter Property=""FontWeight"" Value=""SemiBold""/>
+        <Setter Property=""FontSize"" Value=""12""/>
+        <Setter Property=""Padding"" Value=""14,0""/>
+        <Setter Property=""Height"" Value=""30""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""BorderThickness"" Value=""0""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""Button"">
+                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" CornerRadius=""7"" Padding=""{TemplateBinding Padding}"">
+                        <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource DangerHoverBrush}""/>
+                        </Trigger>
+                        <Trigger Property=""IsEnabled"" Value=""False"">
+                            <Setter TargetName=""bd"" Property=""Opacity"" Value=""0.36""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key=""DangerGhostButton"" TargetType=""Button"">
+        <Setter Property=""Background"" Value=""Transparent""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource DangerBrush}""/>
+        <Setter Property=""FontWeight"" Value=""Medium""/>
+        <Setter Property=""FontSize"" Value=""12""/>
+        <Setter Property=""Padding"" Value=""10,0""/>
+        <Setter Property=""Height"" Value=""30""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""BorderThickness"" Value=""0""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""Button"">
+                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" CornerRadius=""7"" Padding=""{TemplateBinding Padding}"">
+                        <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource DangerSoftBrush}""/>
+                        </Trigger>
+                        <Trigger Property=""IsEnabled"" Value=""False"">
+                            <Setter TargetName=""bd"" Property=""Opacity"" Value=""0.38""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key=""PresetChipButton"" TargetType=""Button"">
+        <Setter Property=""Background"" Value=""{DynamicResource BgSurfaceAlt}""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextSecondary}""/>
+        <Setter Property=""FontSize"" Value=""11.5""/>
+        <Setter Property=""FontWeight"" Value=""Medium""/>
+        <Setter Property=""Padding"" Value=""9,0""/>
+        <Setter Property=""Height"" Value=""26""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""BorderThickness"" Value=""1""/>
+        <Setter Property=""BorderBrush"" Value=""Transparent""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""Button"">
+                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}""
+                            BorderBrush=""{TemplateBinding BorderBrush}""
+                            BorderThickness=""{TemplateBinding BorderThickness}""
+                            CornerRadius=""6"" Padding=""{TemplateBinding Padding}"">
+                        <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource BgHover}""/>
+                            <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimary}""/>
+                        </Trigger>
+                        <Trigger Property=""IsEnabled"" Value=""False"">
+                            <Setter TargetName=""bd"" Property=""Opacity"" Value=""0.4""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key=""WindowControlButton"" TargetType=""Button"">
+        <Setter Property=""Background"" Value=""Transparent""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextSecondary}""/>
+        <Setter Property=""Width"" Value=""36""/>
+        <Setter Property=""Height"" Value=""32""/>
+        <Setter Property=""FontSize"" Value=""13""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""BorderThickness"" Value=""0""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""Button"">
+                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" CornerRadius=""6"">
+                        <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource BgHover}""/>
+                            <Setter Property=""Foreground"" Value=""{DynamicResource TextPrimary}""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key=""WindowCloseButton"" TargetType=""Button"">
+        <Setter Property=""Background"" Value=""Transparent""/>
+        <Setter Property=""Foreground"" Value=""{DynamicResource TextSecondary}""/>
+        <Setter Property=""Width"" Value=""36""/>
+        <Setter Property=""Height"" Value=""32""/>
+        <Setter Property=""FontSize"" Value=""14""/>
+        <Setter Property=""Cursor"" Value=""Hand""/>
+        <Setter Property=""BorderThickness"" Value=""0""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""Button"">
+                    <Border x:Name=""bd"" Background=""{TemplateBinding Background}"" CornerRadius=""6"">
+                        <ContentPresenter HorizontalAlignment=""Center"" VerticalAlignment=""Center""/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                            <Setter TargetName=""bd"" Property=""Background"" Value=""{DynamicResource DangerBrush}""/>
+                            <Setter Property=""Foreground"" Value=""#FFFFFF""/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style TargetType=""ScrollBar"">
+        <Setter Property=""Width"" Value=""8""/>
+        <Setter Property=""MinWidth"" Value=""8""/>
+        <Setter Property=""Background"" Value=""Transparent""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""ScrollBar"">
+                    <Grid Background=""Transparent"">
+                        <Track x:Name=""PART_Track"" IsDirectionReversed=""True"">
+                            <Track.Thumb>
+                                <Thumb>
+                                    <Thumb.Template>
+                                        <ControlTemplate TargetType=""Thumb"">
+                                            <Border x:Name=""thumbBd"" Background=""{DynamicResource ScrollThumbBrush}""
+                                                    CornerRadius=""4"" Margin=""1,2,1,2""/>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property=""IsMouseOver"" Value=""True"">
+                                                    <Setter TargetName=""thumbBd"" Property=""Background"" Value=""{DynamicResource ScrollThumbHoverBrush}""/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property=""Orientation"" Value=""Horizontal"">
+                <Setter Property=""Width"" Value=""Auto""/>
+                <Setter Property=""MinWidth"" Value=""0""/>
+                <Setter Property=""Height"" Value=""8""/>
+                <Setter Property=""MinHeight"" Value=""8""/>
+                <Setter Property=""Template"">
+                    <Setter.Value>
+                        <ControlTemplate TargetType=""ScrollBar"">
+                            <Grid Background=""Transparent"">
+                                <Track x:Name=""PART_Track"" IsDirectionReversed=""False"">
+                                    <Track.Thumb>
+                                        <Thumb>
+                                            <Thumb.Template>
+                                                <ControlTemplate TargetType=""Thumb"">
+                                                    <Border x:Name=""thumbBd"" Background=""{DynamicResource ScrollThumbBrush}""
+                                                            CornerRadius=""4"" Margin=""2,1,2,1""/>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property=""IsMouseOver"" Value=""True"">
+                                                            <Setter TargetName=""thumbBd"" Property=""Background"" Value=""{DynamicResource ScrollThumbHoverBrush}""/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Thumb.Template>
+                                        </Thumb>
+                                    </Track.Thumb>
+                                </Track>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key=""FlowTreeItemStyle"" TargetType=""TreeViewItem"">
+        <Setter Property=""Background"" Value=""Transparent""/>
+        <Setter Property=""Padding"" Value=""0""/>
+        <Setter Property=""Margin"" Value=""0,2,0,2""/>
+        <Setter Property=""FocusVisualStyle"" Value=""{x:Null}""/>
+        <Setter Property=""Template"">
+            <Setter.Value>
+                <ControlTemplate TargetType=""TreeViewItem"">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width=""18""/>
+                                <ColumnDefinition Width=""*""/>
+                            </Grid.ColumnDefinitions>
+                            <ToggleButton x:Name=""Expander"" Grid.Column=""0"" Width=""16"" Height=""16""
+                                          VerticalAlignment=""Center"" HorizontalAlignment=""Center""
+                                          IsChecked=""{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}""
+                                          ClickMode=""Press"" Cursor=""Hand"">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType=""ToggleButton"">
+                                        <Border Background=""Transparent"" Width=""16"" Height=""16"">
+                                            <Path x:Name=""ExpandPath"" HorizontalAlignment=""Center"" VerticalAlignment=""Center""
+                                                  Fill=""{DynamicResource TextMuted}"" Data=""M 0 0 L 4.5 4 L 0 8 Z""/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property=""IsChecked"" Value=""True"">
+                                                <Setter TargetName=""ExpandPath"" Property=""Data"" Value=""M 0 2 L 8 2 L 4 6.5 Z""/>
+                                            </Trigger>
+                                            <Trigger Property=""IsMouseOver"" Value=""True"">
+                                                <Setter TargetName=""ExpandPath"" Property=""Fill"" Value=""{DynamicResource TextPrimary}""/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <Border x:Name=""Bd"" Grid.Column=""1"" CornerRadius=""8""
+                                    Background=""{DynamicResource BgSurfaceAlt}""
+                                    BorderBrush=""{DynamicResource BorderSubtle}""
+                                    BorderThickness=""1"" Padding=""0"">
+                                <ContentPresenter x:Name=""PART_Header"" ContentSource=""Header""
+                                                  HorizontalAlignment=""Stretch"" VerticalAlignment=""Center""/>
+                            </Border>
+                        </Grid>
+                        <ItemsPresenter x:Name=""ItemsHost"" Margin=""20,2,0,2""/>
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property=""IsExpanded"" Value=""False"">
+                            <Setter TargetName=""ItemsHost"" Property=""Visibility"" Value=""Collapsed""/>
+                        </Trigger>
+                        <Trigger Property=""HasItems"" Value=""False"">
+                            <Setter TargetName=""Expander"" Property=""Visibility"" Value=""Hidden""/>
+                        </Trigger>
+                        <Trigger Property=""IsSelected"" Value=""True"">
+                            <Setter TargetName=""Bd"" Property=""Background"" Value=""{DynamicResource AccentSoftBrush}""/>
+                            <Setter TargetName=""Bd"" Property=""BorderBrush"" Value=""{DynamicResource AccentBrush}""/>
+                        </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property=""IsSelected"" Value=""False""/>
+                                <Condition SourceName=""Bd"" Property=""IsMouseOver"" Value=""True""/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName=""Bd"" Property=""Background"" Value=""{DynamicResource BgHover}""/>
+                            <Setter TargetName=""Bd"" Property=""BorderBrush"" Value=""{DynamicResource BorderStrong}""/>
+                        </MultiTrigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>";
+            return (ResourceDictionary)XamlReader.Parse(xaml);
         }
 
-        public static Color[] SnapshotColors()
+        public static void ApplyToWindow(Window window)
         {
-            return new Color[]
-            {
-                Background, Surface, SurfaceSoft, SurfaceSubtle, Text, Muted, SubtleText,
-                Line, LineStrong, Primary, PrimaryDark, PrimarySoft, Success, SuccessSoft,
-                Warning, WarningSoft, Danger, DangerSoft, NeutralSoft, HoverSoft, KeyText,
-                KeyFill, DisabledBack, DisabledFore
-            };
+            window.Resources.MergedDictionaries.Clear();
+            window.Resources.MergedDictionaries.Add(CreateColorDictionary(IsDark));
+            window.Resources.MergedDictionaries.Add(CreateBaseStyles());
         }
 
-        public static Color RemapColor(Color value, Color[] previous, Color[] current)
+        public static void RefreshWindowColors(Window window)
         {
-            for (int i = 0; i < previous.Length; i++)
-            {
-                if (value.ToArgb() == previous[i].ToArgb())
-                    return current[i];
-            }
-            return value;
-        }
-
-        public static void ApplyThemeTree(Control root, Color[] previous)
-        {
-            Color[] current = SnapshotColors();
-            ApplyThemeRecursive(root, previous, current);
-        }
-
-        private static void ApplyThemeRecursive(Control control, Color[] previous, Color[] current)
-        {
-            if (control is TextEditor)
-                ((TextEditor)control).ApplyTheme();
-            else if (control is DropZone)
-                control.BackColor = SurfaceSubtle;
-            else if (control is RoundedPanel)
-            {
-                RoundedPanel rp = (RoundedPanel)control;
-                rp.FillColor = RemapColor(rp.FillColor, previous, current);
-                if (!rp.BorderColor.IsEmpty)
-                    rp.BorderColor = RemapColor(rp.BorderColor, previous, current);
-            }
-            else if (control is VectorIcon)
-            {
-                VectorIcon vi = (VectorIcon)control;
-                vi.BackColor = RemapColor(vi.BackColor, previous, current);
-                vi.Tint = RemapColor(vi.Tint, previous, current);
-            }
-            else if (control is Badge)
-            {
-                ((Badge)control).RemapColors(previous, current);
-            }
-            else if (control is ModernButton)
-            {
-                control.Invalidate();
-            }
-            else if (control is NavButton || control is ToggleSwitch || control is HotkeyDisplay || control is BrandMark)
-            {
-                control.BackColor = RemapColor(control.BackColor, previous, current);
-                control.Invalidate();
-            }
-            else if (control is TreeView)
-            {
-                TreeView tv = (TreeView)control;
-                tv.BackColor = Surface;
-                tv.ForeColor = Text;
-            }
-            else if (control is TextBox || control is NumericUpDown || control is ComboBox)
-            {
-                control.BackColor = RemapColor(control.BackColor, previous, current);
-                control.ForeColor = RemapColor(control.ForeColor, previous, current);
-            }
+            if (window.Resources.MergedDictionaries.Count > 0)
+                window.Resources.MergedDictionaries[0] = CreateColorDictionary(IsDark);
             else
-            {
-                if (control.BackColor != Color.Transparent)
-                    control.BackColor = RemapColor(control.BackColor, previous, current);
-                control.ForeColor = RemapColor(control.ForeColor, previous, current);
-            }
-
-            foreach (Control child in control.Controls)
-                ApplyThemeRecursive(child, previous, current);
-            control.Invalidate();
+                ApplyToWindow(window);
         }
 
-        public static Font Font(float size = 9.0F, FontStyle style = FontStyle.Regular)
+        public static List<string> SplitHotkeyDisplay(string displayText)
         {
-            return new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Point);
-        }
-
-        public static Label Label(string text, float size = 9.0F, Color? color = null, FontStyle style = FontStyle.Regular)
-        {
-            return new Label
-            {
-                AutoSize = true,
-                BackColor = Color.Transparent,
-                ForeColor = color ?? Text,
-                Font = Font(size, style),
-                Text = text
-            };
-        }
-
-        public static Button Button(string text, bool primary = false)
-        {
-            ModernButton button = new ModernButton(text, primary ? ModernButtonVariant.Primary : ModernButtonVariant.Secondary, 8);
-            button.Size = new Size(92, 34);
-            button.Padding = new Padding(8, 0, 8, 0);
-            return button;
-        }
-
-        public static Button SoftButton(string text)
-        {
-            ModernButton button = new ModernButton(text, ModernButtonVariant.Soft, 8);
-            button.Size = new Size(92, 34);
-            button.Padding = new Padding(8, 0, 8, 0);
-            return button;
-        }
-
-        public static Button PlainButton(string text, Color foreColor)
-        {
-            ModernButtonVariant variant = foreColor.ToArgb() == Danger.ToArgb()
-                ? ModernButtonVariant.DangerPlain
-                : ModernButtonVariant.Plain;
-            ModernButton button = new ModernButton(text, variant, 8);
-            button.Size = new Size(92, 34);
-            button.Padding = new Padding(8, 0, 8, 0);
-            return button;
-        }
-
-        public static Panel Card()
-        {
-            return new Panel { BackColor = Surface, Padding = new Padding(1) };
-        }
-
-        public static GraphicsPath RoundRect(Rectangle bounds, int radius)
-        {
-            GraphicsPath path = new GraphicsPath();
-            if (bounds.Width <= 0 || bounds.Height <= 0)
-            {
-                path.AddRectangle(bounds);
-                return path;
-            }
-            int diameter = Math.Max(2, radius * 2);
-            if (diameter >= Math.Min(bounds.Width, bounds.Height))
-                diameter = Math.Min(bounds.Width, bounds.Height);
-            path.AddArc(bounds.X, bounds.Y, diameter, diameter, 180, 90);
-            path.AddArc(bounds.Right - diameter, bounds.Y, diameter, diameter, 270, 90);
-            path.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
-            path.AddArc(bounds.X, bounds.Bottom - diameter, diameter, diameter, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-
-        public static void StyleTextBox(TextBox input)
-        {
-            input.BorderStyle = BorderStyle.FixedSingle;
-            input.BackColor = Surface;
-            input.ForeColor = Text;
-            input.Font = Font();
-        }
-
-        public static void StyleNumeric(NumericUpDown input)
-        {
-            input.BorderStyle = BorderStyle.FixedSingle;
-            input.BackColor = Surface;
-            input.ForeColor = Text;
-            input.Font = Font();
-        }
-
-        public static void PaintCard(object sender, PaintEventArgs e)
-        {
-            Control control = (Control)sender;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle rect = new Rectangle(0, 0, Math.Max(0, control.Width - 1), Math.Max(0, control.Height - 1));
-            using (GraphicsPath path = RoundRect(rect, 10))
-            using (Pen pen = new Pen(Line))
-                e.Graphics.DrawPath(pen, path);
-        }
-    }
-
-    public sealed class Badge : Control
-    {
-        private string _text = String.Empty;
-        private Color _fill = UiChrome.NeutralSoft;
-        private Color _fore = UiChrome.Muted;
-
-        public Badge()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Font = UiChrome.Font(8.0F);
-            Height = 26;
-            Visible = false;
-        }
-
-        public string Value
-        {
-            get { return _text; }
-        }
-
-        public bool HasContent
-        {
-            get { return _text.Length > 0; }
-        }
-
-        public void Set(string text, Color fill, Color fore)
-        {
-            _text = text ?? String.Empty;
-            _fill = fill;
-            _fore = fore;
-            Width = TextRenderer.MeasureText(_text, Font).Width + 24;
-            Visible = _text.Length > 0;
-            Invalidate();
-        }
-
-        public void RemapColors(Color[] previous, Color[] current)
-        {
-            _fill = UiChrome.RemapColor(_fill, previous, current);
-            _fore = UiChrome.RemapColor(_fore, previous, current);
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            if (Parent != null)
-                e.Graphics.Clear(Parent.BackColor);
-            Rectangle pill = new Rectangle(0, 0, Math.Max(0, Width - 1), Math.Max(0, Height - 1));
-            using (GraphicsPath path = UiChrome.RoundRect(pill, Height / 2))
-            {
-                using (SolidBrush brush = new SolidBrush(_fill))
-                    e.Graphics.FillPath(brush, path);
-                using (Pen pen = new Pen(Color.FromArgb(42, _fore)))
-                    e.Graphics.DrawPath(pen, path);
-            }
-            TextRenderer.DrawText(e.Graphics, _text, Font, ClientRectangle, _fore,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-        }
-    }
-
-    public sealed class PageHeading : Panel
-    {
-        private readonly Badge _badge;
-
-        public PageHeading(string title, string description)
-        {
-            Dock = DockStyle.Top;
-            Height = 80;
-            BackColor = UiChrome.Background;
-
-            Label titleLabel = UiChrome.Label(title, 17.0F, UiChrome.Text, FontStyle.Bold);
-            titleLabel.Location = new Point(1, -2);
-            Label descriptionLabel = UiChrome.Label(description, 9.0F, UiChrome.Muted);
-            descriptionLabel.Location = new Point(2, 42);
-
-            _badge = new Badge();
-            Controls.Add(titleLabel);
-            Controls.Add(descriptionLabel);
-            Controls.Add(_badge);
-            Resize += delegate { LayoutBadge(); };
-        }
-
-        public Badge StatusBadge
-        {
-            get { return _badge; }
-        }
-
-        public void SetBadge(string text, Color fill, Color fore)
-        {
-            _badge.Set(text, fill, fore);
-            LayoutBadge();
-        }
-
-        public void HideBadge()
-        {
-            _badge.Visible = false;
-        }
-
-        protected override void OnLayout(LayoutEventArgs levent)
-        {
-            base.OnLayout(levent);
-            LayoutBadge();
-        }
-
-        protected override void OnVisibleChanged(EventArgs e)
-        {
-            base.OnVisibleChanged(e);
-            LayoutBadge();
-        }
-
-        private void LayoutBadge()
-        {
-            if (_badge == null || !_badge.HasContent)
-                return;
-            _badge.Location = new Point(Math.Max(0, ClientSize.Width - _badge.Width), 4);
-        }
-    }
-
-    public sealed class RoundedPanel : Panel
-    {
-        private int _radius = 12;
-        private Color _fill = UiChrome.Surface;
-        private Color _border = Color.Empty;
-
-        public RoundedPanel()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = _fill;
-        }
-
-        public int Radius
-        {
-            get { return _radius; }
-            set { _radius = value; Invalidate(); }
-        }
-
-        public Color FillColor
-        {
-            get { return _fill; }
-            set { _fill = value; BackColor = value; Invalidate(); }
-        }
-
-        public Color BorderColor
-        {
-            get { return _border; }
-            set { _border = value; Invalidate(); }
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.Clear(_fill);
-            using (GraphicsPath path = UiChrome.RoundRect(new Rectangle(0, 0, Width - 1, Height - 1), _radius))
-            {
-                using (SolidBrush brush = new SolidBrush(_fill))
-                    e.Graphics.FillPath(brush, path);
-                if (!_border.IsEmpty)
-                {
-                    using (Pen pen = new Pen(_border))
-                        e.Graphics.DrawPath(pen, path);
-                }
-            }
-        }
-    }
-
-    public enum VectorIconKind
-    {
-        Upload,
-        File,
-        Info,
-        Bolt
-    }
-
-    public sealed class VectorIcon : Control
-    {
-        private VectorIconKind _kind;
-        private Color _tint = UiChrome.Muted;
-
-        public VectorIcon()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Size = new Size(18, 18);
-            BackColor = UiChrome.Surface;
-        }
-
-        public VectorIconKind Kind
-        {
-            get { return _kind; }
-            set { _kind = value; Invalidate(); }
-        }
-
-        public Color Tint
-        {
-            get { return _tint; }
-            set { _tint = value; Invalidate(); }
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics graphics = e.Graphics;
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            graphics.Clear(BackColor);
-            float scale = Math.Min(Width, Height) / 24F;
-            graphics.TranslateTransform((Width - 24F * scale) / 2F, (Height - 24F * scale) / 2F);
-            graphics.ScaleTransform(scale, scale);
-
-            if (_kind == VectorIconKind.Bolt)
-            {
-                PointF[] bolt = new PointF[]
-                {
-                    new PointF(13F, 3F), new PointF(6F, 13.5F), new PointF(11F, 13.5F),
-                    new PointF(10F, 21F), new PointF(18F, 10.5F), new PointF(13F, 10.5F)
-                };
-                using (SolidBrush brush = new SolidBrush(_tint))
-                    graphics.FillPolygon(brush, bolt);
-                return;
-            }
-
-            using (Pen pen = new Pen(_tint, 1.9F))
-            {
-                pen.StartCap = LineCap.Round;
-                pen.EndCap = LineCap.Round;
-                pen.LineJoin = LineJoin.Round;
-                if (_kind == VectorIconKind.Upload)
-                {
-                    graphics.DrawLine(pen, 12F, 19F, 12F, 5F);
-                    graphics.DrawLine(pen, 7F, 10F, 12F, 5F);
-                    graphics.DrawLine(pen, 17F, 10F, 12F, 5F);
-                    graphics.DrawLine(pen, 5F, 18F, 5F, 21F);
-                    graphics.DrawLine(pen, 5F, 21F, 19F, 21F);
-                    graphics.DrawLine(pen, 19F, 21F, 19F, 18F);
-                }
-                else if (_kind == VectorIconKind.File)
-                {
-                    using (GraphicsPath path = UiChrome.RoundRect(new Rectangle(5, 3, 14, 18), 3))
-                        graphics.DrawPath(pen, path);
-                    graphics.DrawLine(pen, 9F, 12F, 16F, 12F);
-                    graphics.DrawLine(pen, 9F, 16F, 16F, 16F);
-                }
-                else
-                {
-                    graphics.DrawEllipse(pen, 4F, 4F, 16F, 16F);
-                    graphics.DrawLine(pen, 12F, 10.5F, 12F, 16F);
-                    graphics.DrawLine(pen, 12F, 7.5F, 12.1F, 7.5F);
-                }
-            }
-        }
-    }
-
-    public sealed class ToggleSwitch : Control
-    {
-        private bool _checked;
-
-        public event EventHandler CheckedChanged;
-
-        public ToggleSwitch()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
-                ControlStyles.Selectable, true);
-            Size = new Size(40, 23);
-            BackColor = UiChrome.Surface;
-            Cursor = Cursors.Hand;
-            TabStop = true;
-        }
-
-        public bool Checked
-        {
-            get { return _checked; }
-            set
-            {
-                if (_checked == value)
-                    return;
-                _checked = value;
-                Invalidate();
-                EventHandler handler = CheckedChanged;
-                if (handler != null)
-                    handler(this, EventArgs.Empty);
-            }
-        }
-
-        protected override void OnClick(EventArgs e)
-        {
-            Checked = !Checked;
-            base.OnClick(e);
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)
-            {
-                Checked = !Checked;
-                e.Handled = true;
-                e.SuppressKeyPress = true;
-                return;
-            }
-            base.OnKeyDown(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.Clear(BackColor);
-            Rectangle track = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (GraphicsPath path = UiChrome.RoundRect(track, Height / 2))
-            using (SolidBrush brush = new SolidBrush(_checked ? UiChrome.Primary : UiChrome.ToggleOff))
-                e.Graphics.FillPath(brush, path);
-            int knob = Height - 6;
-            int knobX = _checked ? Width - knob - 3 : 3;
-            using (SolidBrush brush = new SolidBrush(Color.White))
-                e.Graphics.FillEllipse(brush, knobX, 3, knob, knob);
-            if (Focused && ShowFocusCues)
-                ControlPaint.DrawFocusRectangle(e.Graphics, new Rectangle(0, 0, Width - 1, Height - 1));
-        }
-    }
-
-    public sealed class HotkeyDisplay : Control
-    {
-        private const int PlusWidth = 14;
-        private readonly Font _chipFont;
-        private readonly Font _plusFont;
-        private string _display = String.Empty;
-
-        public HotkeyDisplay()
-        {
-            _chipFont = UiChrome.Font(8.0F, FontStyle.Bold);
-            _plusFont = UiChrome.Font(8.0F);
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Height = 28;
-            BackColor = UiChrome.Surface;
-        }
-
-        public string DisplayText
-        {
-            get { return _display; }
-        }
-
-        public void SetDisplay(string display)
-        {
-            _display = display ?? String.Empty;
-            RecalculateWidth();
-            Invalidate();
-        }
-
-        private string[] Parts()
-        {
-            string[] parts = _display.Split(new char[] { '+' }, StringSplitOptions.RemoveEmptyEntries);
-            if (!_display.EndsWith("+"))
+            List<string> parts = new List<string>();
+            if (String.IsNullOrEmpty(displayText))
                 return parts;
-            string[] extended = new string[parts.Length + 1];
-            Array.Copy(parts, extended, parts.Length);
-            extended[extended.Length - 1] = "+";
-            return extended;
-        }
-
-        private int ChipWidth(string text)
-        {
-            return TextRenderer.MeasureText(text, _chipFont).Width + 16;
-        }
-
-        private void RecalculateWidth()
-        {
-            int width = 0;
-            string[] parts = Parts();
-            for (int i = 0; i < parts.Length; i++)
+            string remaining = displayText;
+            while (true)
             {
-                width += ChipWidth(parts[i]);
-                if (i > 0)
-                    width += PlusWidth;
-            }
-            Width = Math.Max(0, width);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics graphics = e.Graphics;
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            graphics.Clear(BackColor);
-            int x = 0;
-            string[] parts = Parts();
-            for (int i = 0; i < parts.Length; i++)
-            {
-                if (i > 0)
+                if (remaining.StartsWith("Ctrl+", StringComparison.OrdinalIgnoreCase) && remaining.Length > 5)
                 {
-                    TextRenderer.DrawText(graphics, "+", _plusFont,
-                        new Rectangle(x, 0, PlusWidth, Height), UiChrome.Muted,
-                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                    x += PlusWidth;
+                    parts.Add("Ctrl");
+                    remaining = remaining.Substring(5);
                 }
-                int width = ChipWidth(parts[i]);
-                Rectangle chip = new Rectangle(x, 1, width, Height - 4);
-                using (GraphicsPath path = UiChrome.RoundRect(chip, 6))
+                else if (remaining.StartsWith("Alt+", StringComparison.OrdinalIgnoreCase) && remaining.Length > 4)
                 {
-                    using (SolidBrush fill = new SolidBrush(UiChrome.KeyFill))
-                        graphics.FillPath(fill, path);
-                    using (Pen pen = new Pen(UiChrome.LineStrong))
-                        graphics.DrawPath(pen, path);
+                    parts.Add("Alt");
+                    remaining = remaining.Substring(4);
                 }
-                using (Pen bottomEdge = new Pen(UiChrome.Line))
-                    graphics.DrawLine(bottomEdge, chip.X + 4, chip.Bottom + 1, chip.Right - 4, chip.Bottom + 1);
-                TextRenderer.DrawText(graphics, parts[i], _chipFont,
-                    new Rectangle(chip.X, chip.Y, chip.Width, chip.Height), UiChrome.KeyText,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
-                x += width;
-            }
-        }
-    }
-
-    public sealed class DropZone : Panel
-    {
-        private bool _dragging;
-
-        public DropZone()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            BackColor = UiChrome.SurfaceSubtle;
-            Cursor = Cursors.Hand;
-        }
-
-        public bool Dragging
-        {
-            get { return _dragging; }
-            set
-            {
-                if (_dragging == value)
-                    return;
-                _dragging = value;
-                Invalidate();
-            }
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Color fill = _dragging ? UiChrome.PrimarySoft : UiChrome.SurfaceSubtle;
-            e.Graphics.Clear(fill);
-            Rectangle border = new Rectangle(1, 1, Math.Max(0, Width - 3), Math.Max(0, Height - 3));
-            using (GraphicsPath path = UiChrome.RoundRect(border, 12))
-            using (Pen pen = new Pen(_dragging ? UiChrome.Primary : UiChrome.LineStrong, 1.4F))
-            {
-                pen.DashStyle = DashStyle.Dash;
-                pen.DashPattern = new float[] { 4F, 3F };
-                e.Graphics.DrawPath(pen, path);
-            }
-        }
-    }
-
-    public sealed class TextEditor : Panel
-    {
-        private sealed class EditorBox : TextBox
-        {
-            public Control Gutter;
-
-            protected override void WndProc(ref Message message)
-            {
-                base.WndProc(ref message);
-                if (Gutter != null && (message.Msg == 0x115 || message.Msg == 0x20A ||
-                    message.Msg == 0x114 || message.Msg == 0x100 || message.Msg == 0x102))
-                    Gutter.Invalidate();
-            }
-        }
-
-        private readonly EditorBox _editor;
-        private readonly Panel _gutter;
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
-
-        public TextBox Input { get { return _editor; } }
-
-        public TextEditor()
-        {
-            BackColor = UiChrome.Surface;
-            Padding = new Padding(1);
-            BorderStyle = BorderStyle.FixedSingle;
-            _gutter = new Panel { Dock = DockStyle.Left, Width = 44, BackColor = UiChrome.SurfaceSubtle };
-            _editor = new EditorBox();
-            _editor.Dock = DockStyle.Fill;
-            _editor.BorderStyle = BorderStyle.None;
-            _editor.BackColor = UiChrome.Surface;
-            _editor.ForeColor = UiChrome.Text;
-            _editor.Font = new Font("Consolas", 9.0F);
-            _editor.Multiline = true;
-            _editor.AcceptsTab = true;
-            _editor.WordWrap = false;
-            _editor.ScrollBars = ScrollBars.Both;
-            _editor.AcceptsReturn = true;
-            _editor.MaxLength = Int32.MaxValue;
-            _editor.Gutter = _gutter;
-            _editor.TextChanged += delegate { _gutter.Invalidate(); };
-            _editor.Resize += delegate { _gutter.Invalidate(); };
-            _gutter.Paint += PaintLineNumbers;
-            Controls.Add(_editor);
-            Controls.Add(_gutter);
-        }
-
-        public void ApplyTheme()
-        {
-            BackColor = UiChrome.Surface;
-            _gutter.BackColor = UiChrome.SurfaceSubtle;
-            _editor.BackColor = UiChrome.Surface;
-            _editor.ForeColor = UiChrome.Text;
-            _gutter.Invalidate();
-            _editor.Invalidate();
-            Invalidate();
-        }
-
-        private void PaintLineNumbers(object sender, PaintEventArgs e)
-        {
-            if (!_editor.IsHandleCreated)
-                return;
-            using (Pen divider = new Pen(UiChrome.Line))
-                e.Graphics.DrawLine(divider, _gutter.Width - 1, 0, _gutter.Width - 1, _gutter.Height);
-            int first = (int)SendMessage(_editor.Handle, 0x00CE, IntPtr.Zero, IntPtr.Zero);
-            int lineCount = _editor.Lines.Length;
-            int lineHeight = _editor.Font.Height;
-            for (int line = first; line <= lineCount; line++)
-            {
-                int index = _editor.GetFirstCharIndexFromLine(line);
-                if (index < 0)
-                    break;
-                int y = _editor.GetPositionFromCharIndex(index).Y;
-                if (y >= _gutter.Height)
-                    break;
-                TextRenderer.DrawText(e.Graphics, (line + 1).ToString(CultureInfo.CurrentCulture), _editor.Font,
-                    new Rectangle(0, y, _gutter.Width - 8, lineHeight), UiChrome.SubtleText,
-                    TextFormatFlags.Right | TextFormatFlags.NoPadding);
-            }
-        }
-    }
-
-    public enum NavIconKind
-    {
-        File,
-        Manual,
-        Clipboard
-    }
-
-    public sealed class NavButton : Button
-    {
-        private readonly NavIconKind _iconKind;
-        private bool _active;
-        private bool _hover;
-
-        public NavButton(string text, NavIconKind iconKind)
-        {
-            _iconKind = iconKind;
-            Text = text;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            FlatStyle = FlatStyle.Flat;
-            FlatAppearance.BorderSize = 0;
-            BackColor = UiChrome.Surface;
-            ForeColor = UiChrome.Muted;
-            Font = UiChrome.Font(9.0F);
-            Cursor = Cursors.Hand;
-            TabStop = true;
-        }
-
-        public bool Active
-        {
-            get { return _active; }
-            set
-            {
-                if (_active == value)
-                    return;
-                _active = value;
-                Invalidate();
-            }
-        }
-
-        protected override void OnMouseEnter(EventArgs e)
-        {
-            _hover = true;
-            Invalidate();
-            base.OnMouseEnter(e);
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            _hover = false;
-            Invalidate();
-            base.OnMouseLeave(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics graphics = e.Graphics;
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            graphics.Clear(UiChrome.Surface);
-            Color back = _active ? UiChrome.PrimarySoft : (_hover ? UiChrome.HoverSoft : UiChrome.Surface);
-            using (GraphicsPath path = UiChrome.RoundRect(new Rectangle(0, 0, Width - 1, Height - 1), 9))
-            using (SolidBrush brush = new SolidBrush(back))
-                graphics.FillPath(brush, path);
-
-            if (_active)
-            {
-                using (GraphicsPath pill = UiChrome.RoundRect(new Rectangle(4, 11, 3, Height - 22), 2))
-                using (SolidBrush bar = new SolidBrush(UiChrome.Primary))
-                    graphics.FillPath(bar, pill);
-            }
-
-            Color fore = _active ? UiChrome.PrimaryDark : (_hover ? UiChrome.Text : UiChrome.Muted);
-            DrawIcon(graphics, new Rectangle(16, (Height - 18) / 2, 18, 18), fore);
-            Rectangle textBounds = new Rectangle(44, 0, Math.Max(0, Width - 56), Height);
-            TextRenderer.DrawText(graphics, Text, Font, textBounds, fore,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-
-            if (Focused && ShowFocusCues)
-                ControlPaint.DrawFocusRectangle(graphics, new Rectangle(4, 4, Width - 8, Height - 8));
-        }
-
-        private void DrawIcon(Graphics graphics, Rectangle bounds, Color color)
-        {
-            using (Pen pen = new Pen(color, 1.6F))
-            {
-                pen.StartCap = LineCap.Round;
-                pen.EndCap = LineCap.Round;
-                if (_iconKind == NavIconKind.File)
+                else if (remaining.StartsWith("Shift+", StringComparison.OrdinalIgnoreCase) && remaining.Length > 6)
                 {
-                    Rectangle page = new Rectangle(bounds.X + 3, bounds.Y + 1, bounds.Width - 7, bounds.Height - 2);
-                    using (GraphicsPath path = UiChrome.RoundRect(page, 3))
-                        graphics.DrawPath(pen, path);
-                    graphics.DrawLine(pen, page.X + 4, page.Y + 8, page.Right - 4, page.Y + 8);
-                    graphics.DrawLine(pen, page.X + 4, page.Y + 12, page.Right - 5, page.Y + 12);
-                }
-                else if (_iconKind == NavIconKind.Clipboard)
-                {
-                    Rectangle board = new Rectangle(bounds.X + 3, bounds.Y + 3, bounds.Width - 6, bounds.Height - 4);
-                    using (GraphicsPath path = UiChrome.RoundRect(board, 3))
-                        graphics.DrawPath(pen, path);
-                    Rectangle clip = new Rectangle(bounds.X + 6, bounds.Y + 1, bounds.Width - 12, 4);
-                    using (GraphicsPath clipPath = UiChrome.RoundRect(clip, 1))
-                        graphics.DrawPath(pen, clipPath);
-                    graphics.DrawLine(pen, board.X + 3, board.Y + 7, board.Right - 3, board.Y + 7);
-                    graphics.DrawLine(pen, board.X + 3, board.Y + 11, board.Right - 5, board.Y + 11);
+                    parts.Add("Shift");
+                    remaining = remaining.Substring(6);
                 }
                 else
                 {
-                    Rectangle first = new Rectangle(bounds.X + 1, bounds.Y + 2, 6, 6);
-                    Rectangle second = new Rectangle(bounds.X + 11, bounds.Y + 10, 6, 6);
-                    using (GraphicsPath firstPath = UiChrome.RoundRect(first, 2))
-                        graphics.DrawPath(pen, firstPath);
-                    using (GraphicsPath secondPath = UiChrome.RoundRect(second, 2))
-                        graphics.DrawPath(pen, secondPath);
-                    graphics.DrawLine(pen, first.Right, first.Y + 3, bounds.X + 10, first.Y + 3);
-                    graphics.DrawLine(pen, bounds.X + 10, first.Y + 3, bounds.X + 10, second.Y);
-                    graphics.DrawLine(pen, bounds.X + 10, second.Y, second.X, second.Y);
+                    parts.Add(remaining);
+                    break;
                 }
             }
-        }
-    }
-
-    public sealed class BrandMark : Control
-    {
-        public BrandMark()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            Size = new Size(38, 38);
-            BackColor = UiChrome.Surface;
+            return parts;
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        public static void EnableWin11RoundedCorners(Window window)
         {
-            Graphics graphics = e.Graphics;
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            graphics.Clear(BackColor);
-            Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (GraphicsPath path = UiChrome.RoundRect(bounds, 12))
-            using (LinearGradientBrush brush = new LinearGradientBrush(bounds,
-                Color.FromArgb(120, 108, 241), Color.FromArgb(85, 71, 213), 45F))
-                graphics.FillPath(brush, path);
-
-            Rectangle keyboard = new Rectangle(9, 13, 20, 12);
-            using (GraphicsPath path = UiChrome.RoundRect(keyboard, 3))
-            using (SolidBrush white = new SolidBrush(Color.FromArgb(245, 245, 255)))
-                graphics.FillPath(white, path);
-            using (SolidBrush purple = new SolidBrush(Color.FromArgb(101, 88, 232)))
+            try
             {
-                for (int row = 0; row < 2; row++)
-                {
-                    for (int column = 0; column < 4; column++)
-                        graphics.FillRectangle(purple, 12 + column * 4, 16 + row * 3, 2, 2);
-                }
-                graphics.FillRectangle(purple, 13, 22, 12, 2);
-            }
-        }
-    }
-
-    public sealed class ModernTabPage : Panel
-    {
-        public ModernTabPage(string text)
-        {
-            Text = text;
-        }
-    }
-
-    public sealed class ModernTabControl : Panel
-    {
-        private readonly ModernTabPageCollection _pages;
-        private ModernTabPage _selectedTab;
-
-        public event EventHandler SelectedIndexChanged;
-
-        public ModernTabControl()
-        {
-            _pages = new ModernTabPageCollection(this);
-        }
-
-        public ModernTabPageCollection TabPages
-        {
-            get { return _pages; }
-        }
-
-        public ModernTabPage SelectedTab
-        {
-            get { return _selectedTab; }
-            set
-            {
-                if (value != null && !Controls.Contains(value))
-                    throw new ArgumentException("The page does not belong to this control.");
-                if (_selectedTab == value)
+                IntPtr handle = new WindowInteropHelper(window).Handle;
+                if (handle == IntPtr.Zero)
                     return;
-                _selectedTab = value;
-                SuspendLayout();
-                foreach (Control page in Controls)
-                    page.Visible = page == value;
-                if (value != null)
-                    value.BringToFront();
-                ResumeLayout(true);
-                EventHandler handler = SelectedIndexChanged;
+                int preference = 2; // DWMWCP_ROUND
+                DwmSetWindowAttribute(handle, 33, ref preference, sizeof(int));
+            }
+            catch
+            {
+                // Ignore on older Windows versions that do not support DWMWA_WINDOW_CORNER_PREFERENCE.
+            }
+        }
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    }
+
+    public sealed class NumericStepper : UserControl
+    {
+        private readonly Button _decButton;
+        private readonly Button _incButton;
+        private readonly TextBox _input;
+        private decimal _minimum = 0;
+        private decimal _maximum = 100;
+        private decimal _increment = 1;
+        private int _decimalPlaces = 0;
+        private decimal _value = 0;
+
+        public event EventHandler ValueChanged;
+
+        public NumericStepper()
+        {
+            Border shell = new Border();
+            shell.CornerRadius = new CornerRadius(7);
+            shell.BorderThickness = new Thickness(1);
+            shell.SetResourceReference(Border.BackgroundProperty, "BgSurface");
+            shell.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            shell.Height = 30;
+
+            Grid grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+
+            _decButton = CreateStepButton("\u2212");
+            _decButton.Click += delegate { Commit(); SetValue(_value - _increment, true); };
+
+            _input = new TextBox();
+            _input.BorderThickness = new Thickness(0);
+            _input.Background = Brushes.Transparent;
+            _input.SetResourceReference(TextBox.ForegroundProperty, "TextPrimary");
+            _input.SetResourceReference(TextBox.CaretBrushProperty, "AccentBrush");
+            _input.FontSize = 12.5;
+            _input.FontWeight = FontWeights.SemiBold;
+            _input.HorizontalContentAlignment = HorizontalAlignment.Center;
+            _input.VerticalContentAlignment = VerticalAlignment.Center;
+            _input.Padding = new Thickness(4, 0, 4, 0);
+            _input.LostFocus += delegate { Commit(); };
+            _input.LostKeyboardFocus += delegate { Commit(); };
+            _input.PreviewKeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.Key == Key.Enter)
+                {
+                    Commit();
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Up)
+                {
+                    Commit();
+                    SetValue(_value + _increment, true);
+                    e.Handled = true;
+                }
+                else if (e.Key == Key.Down)
+                {
+                    Commit();
+                    SetValue(_value - _increment, true);
+                    e.Handled = true;
+                }
+            };
+            _input.PreviewMouseWheel += delegate(object sender, MouseWheelEventArgs e)
+            {
+                if (!IsEnabled)
+                    return;
+                Commit();
+                SetValue(_value + (e.Delta > 0 ? _increment : -_increment), true);
+                e.Handled = true;
+            };
+
+            _incButton = CreateStepButton("+");
+            _incButton.Click += delegate { Commit(); SetValue(_value + _increment, true); };
+
+            Grid.SetColumn(_decButton, 0);
+            Grid.SetColumn(_input, 1);
+            Grid.SetColumn(_incButton, 2);
+            grid.Children.Add(_decButton);
+            grid.Children.Add(_input);
+            grid.Children.Add(_incButton);
+
+            shell.Child = grid;
+            Content = shell;
+            Width = 122;
+            UpdateText();
+        }
+
+        private static Button CreateStepButton(string glyph)
+        {
+            Button btn = new Button();
+            btn.Content = glyph;
+            btn.SetResourceReference(Button.StyleProperty, "GhostButton");
+            btn.Height = 28;
+            btn.Padding = new Thickness(0);
+            btn.FontSize = 13;
+            btn.Focusable = false;
+            return btn;
+        }
+
+        public decimal Minimum
+        {
+            get { return _minimum; }
+            set { _minimum = value; SetValue(_value, false); }
+        }
+
+        public decimal Maximum
+        {
+            get { return _maximum; }
+            set { _maximum = value; SetValue(_value, false); }
+        }
+
+        public decimal Increment
+        {
+            get { return _increment; }
+            set { _increment = value > 0 ? value : 1; }
+        }
+
+        public int DecimalPlaces
+        {
+            get { return _decimalPlaces; }
+            set { _decimalPlaces = Math.Max(0, value); UpdateText(); }
+        }
+
+        public decimal Value
+        {
+            get { return _value; }
+            set { SetValue(value, true); }
+        }
+
+        public void Commit()
+        {
+            CommitText();
+        }
+
+        internal void SetRawTextForSelfTest(string text)
+        {
+            _input.Text = text;
+        }
+
+        internal string GetRawTextForSelfTest()
+        {
+            return _input.Text;
+        }
+
+        private void CommitText()
+        {
+            decimal parsed;
+            if (Decimal.TryParse(_input.Text.Trim(), NumberStyles.Number, CultureInfo.CurrentCulture, out parsed) ||
+                Decimal.TryParse(_input.Text.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out parsed))
+            {
+                SetValue(parsed, true);
+            }
+            else
+            {
+                UpdateText();
+            }
+        }
+
+        private void SetValue(decimal candidate, bool raiseEvent)
+        {
+            decimal clamped = Math.Max(_minimum, Math.Min(_maximum, Math.Round(candidate, _decimalPlaces)));
+            bool changed = clamped != _value;
+            _value = clamped;
+            UpdateText();
+            if (changed && raiseEvent)
+            {
+                EventHandler handler = ValueChanged;
                 if (handler != null)
                     handler(this, EventArgs.Empty);
             }
         }
 
-        public int SelectedIndex
+        private void UpdateText()
         {
-            get { return _pages.IndexOf(_selectedTab); }
-            set
+            string format = _decimalPlaces > 0 ? ("0." + new string('0', _decimalPlaces)) : "0";
+            _input.Text = _value.ToString(format, CultureInfo.CurrentCulture);
+        }
+    }
+
+    public sealed class WpfKeyCaptureBox : TextBox
+    {
+        public WpfKeyCaptureBox()
+        {
+            IsReadOnly = true;
+            Cursor = Cursors.Hand;
+            FontFamily = new FontFamily("Cascadia Mono, Consolas, Segoe UI");
+            FontSize = 13.5;
+            FontWeight = FontWeights.SemiBold;
+            HorizontalContentAlignment = HorizontalAlignment.Center;
+            VerticalContentAlignment = VerticalAlignment.Center;
+            Height = 40;
+            Padding = new Thickness(12, 0, 12, 0);
+            BorderThickness = new Thickness(1.5);
+            SetResourceReference(BackgroundProperty, "BgKeycap");
+            SetResourceReference(ForegroundProperty, "TextPrimary");
+            SetResourceReference(BorderBrushProperty, "BgKeycapBorder");
+            AcceptsTab = true;
+            AcceptsReturn = true;
+            InputMethod.SetIsInputMethodEnabled(this, false);
+        }
+
+        protected override void OnGotKeyboardFocus(KeyboardFocusChangedEventArgs e)
+        {
+            base.OnGotKeyboardFocus(e);
+            SetResourceReference(BorderBrushProperty, "AccentBrush");
+        }
+
+        protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e)
+        {
+            base.OnLostKeyboardFocus(e);
+            SetResourceReference(BorderBrushProperty, "BgKeycapBorder");
+        }
+
+        protected override void OnPreviewKeyDown(KeyEventArgs e)
+        {
+            Key actualKey = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : (e.Key == Key.System ? e.SystemKey : e.Key);
+            CaptureWpfKey(actualKey, Keyboard.Modifiers);
+            e.Handled = true;
+        }
+
+        protected override void OnPreviewTextInput(TextCompositionEventArgs e)
+        {
+            e.Handled = true;
+        }
+
+        internal bool CaptureWpfKey(Key wpfKey, ModifierKeys modifiers)
+        {
+            if (IsModifierWpfKey(wpfKey))
+                return false;
+
+            int vk = KeyInterop.VirtualKeyFromKey(wpfKey);
+            if (vk <= 0 || vk > 255)
+                return false;
+
+            WinFormsKeys key = (WinFormsKeys)vk;
+            if (key == WinFormsKeys.None || key == WinFormsKeys.ProcessKey ||
+                key == WinFormsKeys.ControlKey || key == WinFormsKeys.ShiftKey ||
+                key == WinFormsKeys.Menu || key == WinFormsKeys.LControlKey || key == WinFormsKeys.RControlKey ||
+                key == WinFormsKeys.LShiftKey || key == WinFormsKeys.RShiftKey ||
+                key == WinFormsKeys.LMenu || key == WinFormsKeys.RMenu)
+                return false;
+
+            string name;
+            switch (key)
             {
-                if (value < 0 || value >= _pages.Count)
-                    throw new ArgumentOutOfRangeException("value");
-                SelectedTab = _pages[value];
+                case WinFormsKeys.PageUp: name = "PageUp"; break;
+                case WinFormsKeys.PageDown: name = "PageDown"; break;
+                case WinFormsKeys.Enter: name = "Enter"; break;
+                case WinFormsKeys.Back: name = "Back"; break;
+                case WinFormsKeys.PrintScreen: name = "PrintScreen"; break;
+                default: name = key.ToString(); break;
+            }
+
+            string chord = ((modifiers & ModifierKeys.Control) != 0 ? "Ctrl+" : String.Empty) +
+                ((modifiers & ModifierKeys.Alt) != 0 ? "Alt+" : String.Empty) +
+                ((modifiers & ModifierKeys.Shift) != 0 ? "Shift+" : String.Empty) + name;
+
+            try
+            {
+                ManualProgramValidator.ParseKeyChord(chord);
+            }
+            catch (InvalidDataException)
+            {
+                return false;
+            }
+
+            Text = chord;
+            CaretIndex = Text.Length;
+            return true;
+        }
+
+        private static bool IsModifierWpfKey(Key key)
+        {
+            return key == Key.None || key == Key.LeftCtrl || key == Key.RightCtrl ||
+                key == Key.LeftAlt || key == Key.RightAlt ||
+                key == Key.LeftShift || key == Key.RightShift ||
+                key == Key.LWin || key == Key.RWin || key == Key.System;
+        }
+
+        internal static void RunCaptureSelfTests()
+        {
+            WpfKeyCaptureBox box = new WpfKeyCaptureBox();
+            Key[] keys = new Key[]
+            {
+                Key.PageUp, Key.PageDown, Key.Left, Key.Right, Key.Up, Key.Down,
+                Key.Home, Key.End, Key.Insert, Key.Delete, Key.Tab, Key.Enter,
+                Key.Escape, Key.Back, Key.F1, Key.A, Key.PageUp, Key.A, Key.F4
+            };
+            ModifierKeys[] mods = new ModifierKeys[]
+            {
+                ModifierKeys.None, ModifierKeys.None, ModifierKeys.None, ModifierKeys.None, ModifierKeys.None, ModifierKeys.None,
+                ModifierKeys.None, ModifierKeys.None, ModifierKeys.None, ModifierKeys.None, ModifierKeys.None, ModifierKeys.None,
+                ModifierKeys.None, ModifierKeys.None, ModifierKeys.None, ModifierKeys.None,
+                ModifierKeys.Control, ModifierKeys.Control | ModifierKeys.Shift, ModifierKeys.Alt
+            };
+            string[] expected = new string[]
+            {
+                "PageUp", "PageDown", "Left", "Right", "Up", "Down",
+                "Home", "End", "Insert", "Delete", "Tab", "Enter",
+                "Escape", "Back", "F1", "A", "Ctrl+PageUp", "Ctrl+Shift+A", "Alt+F4"
+            };
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (!box.CaptureWpfKey(keys[i], mods[i]) || box.Text != expected[i])
+                    throw new InvalidOperationException("WPF key capture failed for " + expected[i] + " (got " + box.Text + ").");
+                ManualProgramValidator.ParseKeyChord(box.Text);
+            }
+            box.CaptureWpfKey(Key.LeftCtrl, ModifierKeys.Control);
+            if (box.Text != "Alt+F4")
+                throw new InvalidOperationException("Modifier-only key press replaced the recorded chord.");
+            if (box.CaptureWpfKey(Key.ImeProcessed, ModifierKeys.None) || box.Text != "Alt+F4")
+                throw new InvalidOperationException("IME ProcessKey must not replace the recorded chord.");
+        }
+    }
+
+    public sealed class ShortcutDialog : Window
+    {
+        private readonly StackPanel _keycapRow;
+        private readonly TextBlock _hintText;
+        private readonly Button _saveButton;
+
+        public ShortcutConfiguration SelectedShortcut { get; private set; }
+
+        public ShortcutDialog(ShortcutConfiguration current)
+        {
+            Title = "\u4FEE\u6539\u5168\u5C40\u5FEB\u6377\u952E";
+            Width = 440;
+            Height = 256;
+            ResizeMode = ResizeMode.NoResize;
+            WindowStyle = WindowStyle.None;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            ShowInTaskbar = false;
+            FontFamily = new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI");
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            UseLayoutRounding = true;
+            SnapsToDevicePixels = true;
+            InputMethod.SetIsInputMethodEnabled(this, false);
+
+            WindowChrome chrome = new WindowChrome();
+            chrome.CaptionHeight = 40;
+            chrome.CornerRadius = new CornerRadius(0);
+            chrome.GlassFrameThickness = new Thickness(0);
+            chrome.ResizeBorderThickness = new Thickness(0);
+            WindowChrome.SetWindowChrome(this, chrome);
+
+            ThemeManager.ApplyToWindow(this);
+            SetResourceReference(BackgroundProperty, "BgSurface");
+
+            SourceInitialized += delegate { ThemeManager.EnableWin11RoundedCorners(this); };
+
+            Border rootBorder = new Border();
+            rootBorder.BorderThickness = new Thickness(1);
+            rootBorder.SetResourceReference(Border.BorderBrushProperty, "BorderStrong");
+            rootBorder.SetResourceReference(Border.BackgroundProperty, "BgSurface");
+            rootBorder.Padding = new Thickness(24, 20, 24, 20);
+
+            Grid layout = new Grid();
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            TextBlock title = new TextBlock();
+            title.Text = "\u8BBE\u7F6E\u5168\u5C40\u89E6\u53D1\u5FEB\u6377\u952E";
+            title.FontSize = 16;
+            title.FontWeight = FontWeights.SemiBold;
+            title.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+
+            TextBlock subtitle = new TextBlock();
+            subtitle.Text = "\u76F4\u63A5\u6309\u4E0B\u65B0\u7684\u7EC4\u5408\u952E\uFF08\u81F3\u5C11\u5305\u542B Ctrl\u3001Alt \u6216 Shift \u4E4B\u4E00\uFF09\u3002";
+            subtitle.FontSize = 12;
+            subtitle.Margin = new Thickness(0, 6, 0, 14);
+            subtitle.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+
+            Border captureBox = new Border();
+            captureBox.CornerRadius = new CornerRadius(10);
+            captureBox.BorderThickness = new Thickness(1.5);
+            captureBox.SetResourceReference(Border.BackgroundProperty, "BgSurfaceAlt");
+            captureBox.SetResourceReference(Border.BorderBrushProperty, "AccentSoftBorderBrush");
+            captureBox.Padding = new Thickness(12);
+            captureBox.MinHeight = 64;
+
+            _keycapRow = new StackPanel();
+            _keycapRow.Orientation = Orientation.Horizontal;
+            _keycapRow.HorizontalAlignment = HorizontalAlignment.Center;
+            _keycapRow.VerticalAlignment = VerticalAlignment.Center;
+            captureBox.Child = _keycapRow;
+            RenderKeycaps(current.DisplayText());
+
+            _hintText = new TextBlock();
+            _hintText.Text = "\u7B49\u5F85\u6309\u952E\u2026  \u6309 Esc \u53D6\u6D88";
+            _hintText.FontSize = 11.5;
+            _hintText.Margin = new Thickness(0, 10, 0, 16);
+            _hintText.HorizontalAlignment = HorizontalAlignment.Center;
+            _hintText.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+
+            StackPanel actions = new StackPanel();
+            actions.Orientation = Orientation.Horizontal;
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+
+            Button cancelButton = new Button();
+            cancelButton.Content = "\u53D6\u6D88";
+            cancelButton.SetResourceReference(Button.StyleProperty, "SecondaryButton");
+            cancelButton.Width = 76;
+            cancelButton.Height = 32;
+            cancelButton.Margin = new Thickness(0, 0, 8, 0);
+            cancelButton.Click += delegate { DialogResult = false; Close(); };
+
+            _saveButton = new Button();
+            _saveButton.Content = "\u4FDD\u5B58\u5FEB\u6377\u952E";
+            _saveButton.SetResourceReference(Button.StyleProperty, "PrimaryButton");
+            _saveButton.MinWidth = 104;
+            _saveButton.IsEnabled = false;
+            _saveButton.Click += delegate
+            {
+                if (SelectedShortcut != null)
+                {
+                    DialogResult = true;
+                    Close();
+                }
+            };
+
+            actions.Children.Add(cancelButton);
+            actions.Children.Add(_saveButton);
+
+            Grid.SetRow(title, 0);
+            Grid.SetRow(subtitle, 1);
+            Grid.SetRow(captureBox, 2);
+            Grid.SetRow(_hintText, 3);
+            Grid.SetRow(actions, 4);
+
+            layout.Children.Add(title);
+            layout.Children.Add(subtitle);
+            layout.Children.Add(captureBox);
+            layout.Children.Add(_hintText);
+            layout.Children.Add(actions);
+
+            rootBorder.Child = layout;
+            Content = rootBorder;
+        }
+
+        private void RenderKeycaps(string displayText)
+        {
+            _keycapRow.Children.Clear();
+            List<string> parts = ThemeManager.SplitHotkeyDisplay(displayText);
+            for (int i = 0; i < parts.Count; i++)
+            {
+                if (i > 0)
+                {
+                    TextBlock plus = new TextBlock();
+                    plus.Text = "+";
+                    plus.FontSize = 13;
+                    plus.FontWeight = FontWeights.SemiBold;
+                    plus.Margin = new Thickness(6, 0, 6, 0);
+                    plus.VerticalAlignment = VerticalAlignment.Center;
+                    plus.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+                    _keycapRow.Children.Add(plus);
+                }
+
+                Border cap = new Border();
+                cap.CornerRadius = new CornerRadius(7);
+                cap.BorderThickness = new Thickness(1, 1, 1, 2.5);
+                cap.Padding = new Thickness(12, 6, 12, 6);
+                cap.SetResourceReference(Border.BackgroundProperty, "BgKeycap");
+                cap.SetResourceReference(Border.BorderBrushProperty, "BgKeycapBorder");
+
+                TextBlock txt = new TextBlock();
+                txt.Text = parts[i];
+                txt.FontFamily = new FontFamily("Cascadia Mono, Consolas, Segoe UI");
+                txt.FontSize = 14;
+                txt.FontWeight = FontWeights.Bold;
+                txt.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+                cap.Child = txt;
+                _keycapRow.Children.Add(cap);
             }
         }
 
-        public void HideHeaders()
+        protected override void OnPreviewKeyDown(KeyEventArgs e)
         {
+            Key actualKey = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : (e.Key == Key.System ? e.SystemKey : e.Key);
+            if (actualKey == Key.Escape)
+            {
+                DialogResult = false;
+                Close();
+                e.Handled = true;
+                return;
+            }
+
+            if (actualKey == Key.LeftCtrl || actualKey == Key.RightCtrl ||
+                actualKey == Key.LeftAlt || actualKey == Key.RightAlt ||
+                actualKey == Key.LeftShift || actualKey == Key.RightShift ||
+                actualKey == Key.LWin || actualKey == Key.RWin ||
+                actualKey == Key.None || actualKey == Key.ImeProcessed)
+            {
+                e.Handled = true;
+                return;
+            }
+
+            uint modifiers = 0;
+            ModifierKeys mods = Keyboard.Modifiers;
+            if ((mods & ModifierKeys.Control) != 0)
+                modifiers |= ShortcutConfiguration.ModifierControl;
+            if ((mods & ModifierKeys.Alt) != 0)
+                modifiers |= ShortcutConfiguration.ModifierAlt;
+            if ((mods & ModifierKeys.Shift) != 0)
+                modifiers |= ShortcutConfiguration.ModifierShift;
+
+            int vk = KeyInterop.VirtualKeyFromKey(actualKey);
+            if (vk == (int)WinFormsKeys.ProcessKey)
+            {
+                e.Handled = true;
+                return;
+            }
+            if (modifiers == 0)
+            {
+                _hintText.Text = "\u8BF7\u81F3\u5C11\u642D\u914D Ctrl\u3001Alt \u6216 Shift \u4E2D\u7684\u4E00\u4E2A\u4FEE\u9970\u952E\u3002";
+                _hintText.SetResourceReference(TextBlock.ForegroundProperty, "DangerBrush");
+            }
+            else if (vk > 0 && vk <= 255)
+            {
+                try
+                {
+                    SelectedShortcut = new ShortcutConfiguration(modifiers, (uint)vk);
+                    RenderKeycaps(SelectedShortcut.DisplayText());
+                    _hintText.Text = "\u5DF2\u8BC6\u522B\uFF0C\u70B9\u51FB\u201C\u4FDD\u5B58\u5FEB\u6377\u952E\u201D\u751F\u6548\u3002";
+                    _hintText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
+                    _saveButton.IsEnabled = true;
+                }
+                catch
+                {
+                    _hintText.Text = "\u8BE5\u6309\u952E\u4E0D\u53EF\u7528\u4F5C\u5168\u5C40\u5FEB\u6377\u952E\u3002";
+                    _hintText.SetResourceReference(TextBlock.ForegroundProperty, "DangerBrush");
+                }
+            }
+
+            e.Handled = true;
         }
     }
 
-    public sealed class ModernTabPageCollection
-    {
-        private readonly ModernTabControl _owner;
-        private readonly List<ModernTabPage> _pages = new List<ModernTabPage>();
-
-        internal ModernTabPageCollection(ModernTabControl owner)
-        {
-            _owner = owner;
-        }
-
-        public int Count
-        {
-            get { return _pages.Count; }
-        }
-
-        public ModernTabPage this[int index]
-        {
-            get { return _pages[index]; }
-        }
-
-        internal int IndexOf(ModernTabPage page)
-        {
-            return _pages.IndexOf(page);
-        }
-
-        public void Add(ModernTabPage page)
-        {
-            page.Dock = DockStyle.Fill;
-            page.Visible = false;
-            _pages.Add(page);
-            _owner.Controls.Add(page);
-            if (_owner.SelectedTab == null)
-                _owner.SelectedTab = page;
-        }
-    }
-
-    public sealed class ManualOperationPanel : UserControl
+    public sealed class ManualFlowView : UserControl
     {
         private readonly TreeView _tree;
-        private readonly Panel _propertiesPanel;
-        private readonly Label _statusLabel;
+        private readonly StackPanel _inspectorBody;
+        private readonly TextBlock _inspectorTitle;
+        private readonly TextBlock _fileBadgeText;
+        private readonly Ellipse _dirtyDot;
+        private readonly TextBlock _countBadge;
+        private readonly StackPanel _emptyState;
+        private readonly TextBlock _statusText;
         private readonly Button _stopButton;
-        private readonly Label _selectionLabel;
-        private readonly TableLayoutPanel _footer;
-        private readonly PageHeading _heading;
-        private readonly Label _blockCountLabel;
-        private readonly Label _emptyFlow;
-        private readonly List<Control> _stretchControls = new List<Control>();
         private string _currentPath;
         private bool _dirty;
-        private bool _loadingProperties;
+        private bool _loadingInspector;
+        private Point _dragStartPoint;
+        private TreeViewItem _dragCandidate;
 
         public event EventHandler StopRequested;
+        public event Action<string> StatusChanged;
 
-        public ManualOperationPanel()
+        public ManualFlowView()
         {
-            Dock = DockStyle.Fill;
-            BackColor = UiChrome.Background;
-            Font = UiChrome.Font();
-            ForeColor = UiChrome.Text;
+            Grid root = new Grid();
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-            TableLayoutPanel toolbar = new TableLayoutPanel();
-            toolbar.Dock = DockStyle.Top;
-            toolbar.Height = 56;
-            toolbar.ColumnCount = 2;
-            toolbar.RowCount = 1;
-            toolbar.Padding = new Padding(0, 4, 0, 12);
-            toolbar.BackColor = UiChrome.Background;
-            toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            toolbar.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            // Top Studio Toolbar
+            Border toolbarCard = new Border();
+            toolbarCard.CornerRadius = new CornerRadius(10);
+            toolbarCard.BorderThickness = new Thickness(1);
+            toolbarCard.SetResourceReference(Border.BackgroundProperty, "BgSurface");
+            toolbarCard.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            toolbarCard.Padding = new Thickness(12, 8, 12, 8);
+            toolbarCard.Margin = new Thickness(0, 0, 0, 12);
 
-            FlowLayoutPanel fileActions = new FlowLayoutPanel();
-            fileActions.Dock = DockStyle.Fill;
-            fileActions.WrapContents = false;
-            fileActions.AutoSize = false;
-            fileActions.Margin = new Padding(0);
-            fileActions.BackColor = UiChrome.Background;
-            AddToolbarButton(fileActions, "\u65b0\u5efa", NewProgram);
-            AddToolbarButton(fileActions, "\u6253\u5f00 JSON", OpenProgram);
-            AddToolbarButton(fileActions, "\u4fdd\u5b58", SaveProgramClick);
-            AddToolbarButton(fileActions, "\u53e6\u5b58\u4e3a", SaveAsProgramClick);
+            Grid toolbarGrid = new Grid();
+            toolbarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            toolbarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            FlowLayoutPanel blockActions = new FlowLayoutPanel();
-            blockActions.AutoSize = true;
-            blockActions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            blockActions.WrapContents = false;
-            blockActions.Margin = new Padding(0);
-            blockActions.BackColor = UiChrome.Background;
-            Panel blockSeparator = new Panel();
-            blockSeparator.Size = new Size(1, 24);
-            blockSeparator.BackColor = UiChrome.Line;
-            blockSeparator.Margin = new Padding(9, 5, 9, 0);
-            blockActions.Controls.Add(blockSeparator);
-            AddToolbarButton(blockActions, "+ \u8f93\u5165", delegate { AddBlock(ManualBlock.Text); }, true);
-            AddToolbarButton(blockActions, "+ \u7b49\u5f85", delegate { AddBlock(ManualBlock.Wait); }, true);
-            AddToolbarButton(blockActions, "+ \u5faa\u73af", delegate { AddBlock(ManualBlock.Loop); }, true);
-            AddToolbarButton(blockActions, "\u5220\u9664", DeleteSelectedBlock, false, true);
+            StackPanel leftBar = new StackPanel();
+            leftBar.Orientation = Orientation.Horizontal;
+            leftBar.VerticalAlignment = VerticalAlignment.Center;
 
-            toolbar.Controls.Add(fileActions, 0, 0);
-            toolbar.Controls.Add(blockActions, 1, 0);
+            Border filePill = new Border();
+            filePill.CornerRadius = new CornerRadius(6);
+            filePill.Padding = new Thickness(9, 4, 9, 4);
+            filePill.Margin = new Thickness(0, 0, 10, 0);
+            filePill.SetResourceReference(Border.BackgroundProperty, "BgSurfaceAlt");
+            StackPanel filePillContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _dirtyDot = new Ellipse { Width = 6, Height = 6, Margin = new Thickness(0, 0, 6, 0), Visibility = Visibility.Collapsed };
+            _dirtyDot.SetResourceReference(Shape.FillProperty, "WarningBrush");
+            _fileBadgeText = new TextBlock { Text = "\u672A\u547D\u540D\u6D41\u7A0B", FontSize = 12, FontWeight = FontWeights.SemiBold, MaxWidth = 180, TextTrimming = TextTrimming.CharacterEllipsis };
+            _fileBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+            filePillContent.Children.Add(_dirtyDot);
+            filePillContent.Children.Add(_fileBadgeText);
+            filePill.Child = filePillContent;
+            leftBar.Children.Add(filePill);
 
-            SplitContainer split = new SplitContainer();
-            split.Dock = DockStyle.Fill;
-            split.Orientation = Orientation.Vertical;
-            split.Size = new Size(900, 400);
-            split.BackColor = UiChrome.Background;
-            split.Panel1.BackColor = UiChrome.Background;
-            split.Panel2.BackColor = UiChrome.Background;
-            split.Panel1.Padding = new Padding(0, 0, 5, 0);
-            split.Panel2.Padding = new Padding(5, 0, 0, 0);
-            split.Panel1MinSize = 280;
-            split.Panel2MinSize = 280;
-            split.SplitterDistance = 570;
+            leftBar.Children.Add(CreateToolButton("\u65B0\u5EFA", "GhostButton", NewProgram));
+            leftBar.Children.Add(CreateToolButton("\u6253\u5F00 JSON", "GhostButton", OpenProgram));
+            leftBar.Children.Add(CreateToolButton("\u4FDD\u5B58", "SecondaryButton", delegate { SaveProgram(); }));
+            leftBar.Children.Add(CreateToolButton("\u53E6\u5B58\u4E3A", "GhostButton", delegate { SaveAsProgram(); }));
 
-            Panel flowCard = UiChrome.Card();
-            flowCard.Dock = DockStyle.Fill;
-            flowCard.Paint += UiChrome.PaintCard;
-            Panel flowHeader = new Panel();
-            flowHeader.Dock = DockStyle.Top;
-            flowHeader.Height = 46;
-            flowHeader.BackColor = UiChrome.Surface;
-            Label flowTitle = UiChrome.Label("\u64cd\u4f5c\u6d41\u7a0b", 10.0F, UiChrome.Text, FontStyle.Bold);
-            flowTitle.AutoSize = false;
-            flowTitle.Dock = DockStyle.Fill;
-            flowTitle.TextAlign = ContentAlignment.MiddleLeft;
-            flowTitle.Padding = new Padding(16, 0, 0, 0);
-            _blockCountLabel = UiChrome.Label(String.Empty, 8.0F, UiChrome.Muted);
-            _blockCountLabel.Dock = DockStyle.Right;
-            _blockCountLabel.TextAlign = ContentAlignment.MiddleRight;
-            _blockCountLabel.Padding = new Padding(0, 15, 16, 0);
-            flowHeader.Controls.Add(flowTitle);
-            flowHeader.Controls.Add(_blockCountLabel);
+            StackPanel rightBar = new StackPanel();
+            rightBar.Orientation = Orientation.Horizontal;
+            rightBar.VerticalAlignment = VerticalAlignment.Center;
 
+            rightBar.Children.Add(CreateBlockAddButton("+ \u6587\u672C", "BlockTextSoft", "BlockTextAccent", delegate { AddBlock(ManualBlock.Text); }));
+            rightBar.Children.Add(CreateBlockAddButton("+ \u6309\u952E", "BlockKeySoft", "BlockKeyAccent", delegate { AddBlock(ManualBlock.Key); }));
+            rightBar.Children.Add(CreateBlockAddButton("+ \u7B49\u5F85", "BlockWaitSoft", "BlockWaitAccent", delegate { AddBlock(ManualBlock.Wait); }));
+            rightBar.Children.Add(CreateBlockAddButton("+ \u5FAA\u73AF", "BlockLoopSoft", "BlockLoopAccent", delegate { AddBlock(ManualBlock.Loop); }));
+
+            Border sep = new Border { Width = 1, Height = 18, Margin = new Thickness(6, 0, 6, 0) };
+            sep.SetResourceReference(Border.BackgroundProperty, "BorderSubtle");
+            rightBar.Children.Add(sep);
+
+            Button deleteBtn = CreateToolButton("\u5220\u9664", "DangerGhostButton", DeleteSelectedBlock);
+            deleteBtn.Margin = new Thickness(0);
+            rightBar.Children.Add(deleteBtn);
+
+            Grid.SetColumn(leftBar, 0);
+            Grid.SetColumn(rightBar, 1);
+            toolbarGrid.Children.Add(leftBar);
+            toolbarGrid.Children.Add(rightBar);
+            toolbarCard.Child = toolbarGrid;
+
+            // Master-Detail Split Canvas
+            Grid splitGrid = new Grid();
+            splitGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58, GridUnitType.Star), MinWidth = 280 });
+            splitGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            splitGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42, GridUnitType.Star), MinWidth = 260 });
+
+            // Left: Visual Block Tree Card
+            Border treeCard = new Border();
+            treeCard.CornerRadius = new CornerRadius(12);
+            treeCard.BorderThickness = new Thickness(1);
+            treeCard.SetResourceReference(Border.BackgroundProperty, "BgSurface");
+            treeCard.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+
+            Grid treeCardLayout = new Grid();
+            treeCardLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            treeCardLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            Border treeHeader = new Border();
+            treeHeader.BorderThickness = new Thickness(0, 0, 0, 1);
+            treeHeader.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            treeHeader.Padding = new Thickness(16, 11, 16, 11);
+            Grid treeHeaderGrid = new Grid();
+            treeHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            treeHeaderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            TextBlock treeTitle = new TextBlock { Text = "\u6267\u884C\u6D41\u7A0B", FontSize = 13, FontWeight = FontWeights.SemiBold };
+            treeTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+            _countBadge = new TextBlock { Text = "0 \u4E2A\u6B65\u9AA4", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+            _countBadge.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+            Grid.SetColumn(treeTitle, 0);
+            Grid.SetColumn(_countBadge, 1);
+            treeHeaderGrid.Children.Add(treeTitle);
+            treeHeaderGrid.Children.Add(_countBadge);
+            treeHeader.Child = treeHeaderGrid;
+
+            Grid treeHost = new Grid();
             _tree = new TreeView();
-            _tree.Dock = DockStyle.Fill;
-            _tree.BorderStyle = BorderStyle.None;
-            _tree.BackColor = UiChrome.Surface;
-            _tree.ForeColor = UiChrome.Text;
-            _tree.Font = UiChrome.Font(9.0F);
-            _tree.ItemHeight = 28;
-            _tree.HideSelection = false;
+            _tree.BorderThickness = new Thickness(0);
+            _tree.Background = Brushes.Transparent;
+            _tree.Padding = new Thickness(10, 10, 12, 10);
             _tree.AllowDrop = true;
-            _tree.ShowLines = false;
-            _tree.ShowPlusMinus = true;
-            _tree.ShowRootLines = false;
-            _tree.AfterSelect += delegate { RenderProperties(); };
-            _tree.ItemDrag += TreeItemDrag;
-            _tree.DragEnter += TreeDragEnter;
+            _tree.SetResourceReference(TreeView.ItemContainerStyleProperty, "FlowTreeItemStyle");
+            _tree.SelectedItemChanged += delegate { RenderInspector(); };
+            _tree.PreviewMouseLeftButtonDown += TreePreviewMouseDown;
+            _tree.PreviewMouseLeftButtonUp += delegate { _dragCandidate = null; };
+            _tree.PreviewMouseMove += TreePreviewMouseMove;
             _tree.DragOver += TreeDragOver;
-            _tree.DragDrop += TreeDragDrop;
-            flowCard.Controls.Add(_tree);
-            flowCard.Controls.Add(flowHeader);
+            _tree.Drop += TreeDrop;
 
-            _emptyFlow = UiChrome.Label("\u6682\u65E0\u64CD\u4F5C\u79EF\u6728\r\n\u70B9\u51FB\u4E0A\u65B9\u300C\u8F93\u5165\u300D\u300C\u7B49\u5F85\u300D\u6216\u300C\u5FAA\u73AF\u300D\u5F00\u59CB\u7F16\u6392", 9.0F, UiChrome.Muted);
-            _emptyFlow.AutoSize = false;
-            _emptyFlow.Size = new Size(360, 48);
-            _emptyFlow.TextAlign = ContentAlignment.MiddleCenter;
-            _emptyFlow.BackColor = UiChrome.Surface;
-            flowCard.Controls.Add(_emptyFlow);
-            _emptyFlow.BringToFront();
-            flowCard.Resize += delegate { LayoutEmptyFlow(); };
-            split.Panel1.Controls.Add(flowCard);
+            _emptyState = new StackPanel();
+            _emptyState.VerticalAlignment = VerticalAlignment.Center;
+            _emptyState.HorizontalAlignment = HorizontalAlignment.Center;
+            _emptyState.IsHitTestVisible = false;
+            TextBlock emptyTitle = new TextBlock { Text = "\u5F00\u59CB\u7F16\u6392\u81EA\u52A8\u5316\u6D41\u7A0B", FontSize = 14, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center };
+            emptyTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+            TextBlock emptySub = new TextBlock { Text = "\u70B9\u51FB\u53F3\u4E0A\u65B9\u6DFB\u52A0\u6587\u672C\u3001\u6309\u952E\u3001\u7B49\u5F85\u6216\u5FAA\u73AF\u79EF\u6728\uFF0C\u652F\u6301\u62D6\u62FD\u6392\u5E8F\u4E0E\u5D4C\u5957", FontSize = 12, Margin = new Thickness(0, 6, 0, 0), HorizontalAlignment = HorizontalAlignment.Center, TextWrapping = TextWrapping.Wrap, MaxWidth = 320, TextAlignment = TextAlignment.Center };
+            emptySub.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+            _emptyState.Children.Add(emptyTitle);
+            _emptyState.Children.Add(emptySub);
 
-            Panel propertyCard = UiChrome.Card();
-            propertyCard.Dock = DockStyle.Fill;
-            propertyCard.Paint += UiChrome.PaintCard;
-            _propertiesPanel = new Panel();
-            _propertiesPanel.Dock = DockStyle.Fill;
-            _propertiesPanel.AutoScroll = true;
-            _propertiesPanel.BackColor = UiChrome.Surface;
-            _propertiesPanel.ClientSizeChanged += delegate { LayoutPropertyWidths(); };
-            propertyCard.Controls.Add(_propertiesPanel);
+            treeHost.Children.Add(_tree);
+            treeHost.Children.Add(_emptyState);
 
-            Panel propertyHeader = new Panel();
-            propertyHeader.Dock = DockStyle.Top;
-            propertyHeader.Height = 46;
-            propertyHeader.BackColor = UiChrome.Surface;
-            _selectionLabel = UiChrome.Label("\u79ef\u6728\u5c5e\u6027", 10.0F, UiChrome.Text, FontStyle.Bold);
-            _selectionLabel.AutoSize = false;
-            _selectionLabel.Dock = DockStyle.Fill;
-            _selectionLabel.TextAlign = ContentAlignment.MiddleLeft;
-            _selectionLabel.Padding = new Padding(16, 0, 0, 0);
-            Label propertyCaption = UiChrome.Label("\u9009\u4e2d\u540e\u7f16\u8f91", 8.0F, UiChrome.Muted);
-            propertyCaption.Dock = DockStyle.Right;
-            propertyCaption.TextAlign = ContentAlignment.MiddleRight;
-            propertyCaption.Padding = new Padding(0, 15, 16, 0);
-            propertyHeader.Controls.Add(_selectionLabel);
-            propertyHeader.Controls.Add(propertyCaption);
-            propertyCard.Controls.Add(propertyHeader);
-            split.Panel2.Controls.Add(propertyCard);
+            Grid.SetRow(treeHeader, 0);
+            Grid.SetRow(treeHost, 1);
+            treeCardLayout.Children.Add(treeHeader);
+            treeCardLayout.Children.Add(treeHost);
+            treeCard.Child = treeCardLayout;
 
-            _footer = new TableLayoutPanel();
-            _footer.Dock = DockStyle.Bottom;
-            _footer.Height = 42;
-            _footer.ColumnCount = 2;
-            _footer.RowCount = 1;
-            _footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            _footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            _footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            _footer.Padding = new Padding(2, 0, 2, 0);
-            _footer.BackColor = UiChrome.Background;
+            // Splitter
+            GridSplitter splitter = new GridSplitter();
+            splitter.Width = 12;
+            splitter.HorizontalAlignment = HorizontalAlignment.Center;
+            splitter.VerticalAlignment = VerticalAlignment.Stretch;
+            splitter.Background = Brushes.Transparent;
+            splitter.ShowsPreview = false;
 
-            _statusLabel = UiChrome.Label("\u62d6\u52a8\u79ef\u6728\u53ef\u8c03\u6574\u987a\u5e8f\uff0c\u653e\u5230\u5faa\u73af\u79ef\u6728\u4e0a\u53ef\u52a0\u5165\u5faa\u73af\u4f53\u3002", 8.0F, UiChrome.Muted);
-            _statusLabel.Dock = DockStyle.Fill;
-            _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            _statusLabel.AutoEllipsis = true;
+            // Right: Property Inspector Card
+            Border inspectorCard = new Border();
+            inspectorCard.CornerRadius = new CornerRadius(12);
+            inspectorCard.BorderThickness = new Thickness(1);
+            inspectorCard.SetResourceReference(Border.BackgroundProperty, "BgSurface");
+            inspectorCard.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
 
-            _stopButton = UiChrome.Button("\u505c\u6b62\u8fd0\u884c");
-            _stopButton.Size = new Size(92, 30);
-            _stopButton.Anchor = AnchorStyles.None;
-            _stopButton.Margin = new Padding(10, 0, 0, 0);
-            _stopButton.Enabled = false;
+            Grid inspectorLayout = new Grid();
+            inspectorLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            inspectorLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            Border inspectorHeader = new Border();
+            inspectorHeader.BorderThickness = new Thickness(0, 0, 0, 1);
+            inspectorHeader.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            inspectorHeader.Padding = new Thickness(16, 11, 16, 11);
+            _inspectorTitle = new TextBlock { Text = "\u5C5E\u6027\u68C0\u67E5\u5668", FontSize = 13, FontWeight = FontWeights.SemiBold };
+            _inspectorTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+            inspectorHeader.Child = _inspectorTitle;
+
+            ScrollViewer inspectorScroll = new ScrollViewer();
+            inspectorScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            inspectorScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            _inspectorBody = new StackPanel();
+            _inspectorBody.Margin = new Thickness(16, 14, 16, 16);
+            inspectorScroll.Content = _inspectorBody;
+
+            Grid.SetRow(inspectorHeader, 0);
+            Grid.SetRow(inspectorScroll, 1);
+            inspectorLayout.Children.Add(inspectorHeader);
+            inspectorLayout.Children.Add(inspectorScroll);
+            inspectorCard.Child = inspectorLayout;
+
+            Grid.SetColumn(treeCard, 0);
+            Grid.SetColumn(splitter, 1);
+            Grid.SetColumn(inspectorCard, 2);
+            splitGrid.Children.Add(treeCard);
+            splitGrid.Children.Add(splitter);
+            splitGrid.Children.Add(inspectorCard);
+
+            // Bottom Execution Dock
+            Border execDock = new Border();
+            execDock.CornerRadius = new CornerRadius(10);
+            execDock.BorderThickness = new Thickness(1);
+            execDock.SetResourceReference(Border.BackgroundProperty, "BgSurface");
+            execDock.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            execDock.Padding = new Thickness(14, 8, 12, 8);
+            execDock.Margin = new Thickness(0, 12, 0, 0);
+
+            Grid execGrid = new Grid();
+            execGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            execGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            _statusText = new TextBlock();
+            _statusText.Text = "\u62D6\u52A8\u79EF\u6728\u53EF\u8C03\u6574\u987A\u5E8F\uFF0C\u653E\u5230\u5FAA\u73AF\u79EF\u6728\u4E0A\u53EF\u52A0\u5165\u5FAA\u73AF\u4F53\u3002";
+            _statusText.FontSize = 12;
+            _statusText.VerticalAlignment = VerticalAlignment.Center;
+            _statusText.TextTrimming = TextTrimming.CharacterEllipsis;
+            _statusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+
+            _stopButton = new Button();
+            _stopButton.Content = "\u505C\u6B62\u8FD0\u884C";
+            _stopButton.SetResourceReference(Button.StyleProperty, "DangerButton");
+            _stopButton.MinWidth = 88;
+            _stopButton.IsEnabled = false;
+            _stopButton.Margin = new Thickness(12, 0, 0, 0);
             _stopButton.Click += delegate
             {
                 EventHandler handler = StopRequested;
                 if (handler != null)
                     handler(this, EventArgs.Empty);
             };
-            _footer.Controls.Add(_statusLabel, 0, 0);
-            _footer.Controls.Add(_stopButton, 1, 0);
 
-            _heading = new PageHeading("\u624b\u52a8\u64cd\u4f5c\u79ef\u6728",
-                "\u81ea\u7531\u7ec4\u5408\u6587\u672c\u3001\u6309\u952e\u3001\u7b49\u5f85\u548c\u5faa\u73af\uff0c\u7f16\u6392\u60a8\u7684\u8f93\u5165\u6d41\u7a0b\u3002");
+            Grid.SetColumn(_statusText, 0);
+            Grid.SetColumn(_stopButton, 1);
+            execGrid.Children.Add(_statusText);
+            execGrid.Children.Add(_stopButton);
+            execDock.Child = execGrid;
 
-            Controls.Add(split);
-            Controls.Add(_footer);
-            Controls.Add(toolbar);
-            Controls.Add(_heading);
+            Grid.SetRow(toolbarCard, 0);
+            Grid.SetRow(splitGrid, 1);
+            Grid.SetRow(execDock, 2);
+            root.Children.Add(toolbarCard);
+            root.Children.Add(splitGrid);
+            root.Children.Add(execDock);
 
-            RenderProperties();
-            UpdateBlockCount();
-            LayoutEmptyFlow();
+            Content = root;
+            RenderInspector();
+            UpdateCounts();
+        }
+
+        private static Button CreateToolButton(string text, string styleKey, RoutedEventHandler handler)
+        {
+            Button btn = new Button();
+            btn.Content = text;
+            btn.SetResourceReference(Button.StyleProperty, styleKey);
+            btn.Margin = new Thickness(0, 0, 6, 0);
+            btn.Click += handler;
+            return btn;
+        }
+
+        private static Button CreateBlockAddButton(string text, string bgKey, string fgKey, RoutedEventHandler handler)
+        {
+            Button btn = new Button();
+            btn.Content = text;
+            btn.SetResourceReference(Button.StyleProperty, "PresetChipButton");
+            btn.SetResourceReference(Button.BackgroundProperty, bgKey);
+            btn.SetResourceReference(Button.ForegroundProperty, fgKey);
+            btn.Height = 28;
+            btn.Padding = new Thickness(10, 0, 10, 0);
+            btn.Margin = new Thickness(0, 0, 6, 0);
+            btn.FontWeight = FontWeights.SemiBold;
+            btn.Click += handler;
+            return btn;
         }
 
         public void SetStatusText(string message)
         {
-            _statusLabel.Text = message ?? String.Empty;
+            _statusText.Text = message ?? String.Empty;
+            Action<string> handler = StatusChanged;
+            if (handler != null)
+                handler(_statusText.Text);
         }
 
         internal string GetStatusTextForSelfTest()
         {
-            return _statusLabel.Text;
-        }
-
-        internal void RunFooterLayoutSelfTest()
-        {
-            _footer.PerformLayout();
-            int buttonCenter = _stopButton.Top + _stopButton.Height / 2;
-            if (_statusLabel.Dock != DockStyle.Fill ||
-                _statusLabel.TextAlign != ContentAlignment.MiddleLeft ||
-                Math.Abs(buttonCenter - _footer.ClientSize.Height / 2) > 2)
-                throw new InvalidOperationException("The manual-page status and stop action are not vertically aligned.");
-        }
-
-        public ManualProgram GetProgram()
-        {
-            ManualProgram program = new ManualProgram();
-            program.Blocks = ReadBlocks(_tree.Nodes);
-            return program;
-        }
-
-        internal void RunCaptureIntegrationSelfTest()
-        {
-            AddBlock(ManualBlock.Text);
-            ComboBox mode = null;
-            foreach (Control control in _propertiesPanel.Controls)
-            {
-                if (control is ComboBox)
-                    mode = (ComboBox)control;
-            }
-            if (mode == null)
-                throw new InvalidOperationException("The input-mode selector was not created.");
-            mode.SelectedIndex = 1;
-            KeyCaptureTextBox capture = null;
-            foreach (Control control in _propertiesPanel.Controls)
-            {
-                if (control is KeyCaptureTextBox)
-                    capture = (KeyCaptureTextBox)control;
-            }
-            if (capture == null)
-                throw new InvalidOperationException("Key mode is not connected to a capture textbox.");
-            _dirty = false;
-            Message message = Message.Create(capture.Handle, 0x0100, new IntPtr((int)Keys.PageUp), IntPtr.Zero);
-            // PageUp is a command key; WinForms must consume it before scrolling/focus handling.
-            if (!capture.PreProcessMessage(ref message))
-                throw new InvalidOperationException("PageUp was not intercepted by the capture control.");
-            ManualProgram program = GetProgram();
-            if (capture.Text != "PageUp" || program.Blocks[0].Type != ManualBlock.Key ||
-                program.Blocks[0].Value != "PageUp" || !_dirty ||
-                !_tree.SelectedNode.Text.Contains("PageUp"))
-                throw new InvalidOperationException("Captured PageUp was not reflected in the block label/model.");
-
-            string path = Path.Combine(Path.GetTempPath(), "SimulateKeyboardInput-capture-" + Guid.NewGuid().ToString("N") + ".json");
-            try
-            {
-                ManualProgramStore.Save(path, program);
-                LoadProgram(ManualProgramStore.Load(path));
-                _tree.SelectedNode = _tree.Nodes[0];
-                if (!_tree.Nodes[0].Text.Contains("PageUp") || GetProgram().Blocks[0].Value != "PageUp")
-                    throw new InvalidOperationException("Captured key names did not survive JSON reload.");
-            }
-            finally
-            {
-                if (File.Exists(path))
-                    File.Delete(path);
-            }
-
-            foreach (Control control in _propertiesPanel.Controls)
-            {
-                if (control is ComboBox)
-                    mode = (ComboBox)control;
-            }
-            mode.SelectedIndex = 0;
-            foreach (Control control in _propertiesPanel.Controls)
-            {
-                TextBox text = control as TextBox;
-                if (text == null)
-                    continue;
-                if (text is KeyCaptureTextBox || text.ReadOnly || !text.Multiline)
-                    throw new InvalidOperationException("Text mode retained key capture instead of normal editing.");
-                text.Text = "normal text";
-            }
-            if (GetProgram().Blocks[0].Type != ManualBlock.Text || GetProgram().Blocks[0].Value != "normal text")
-                throw new InvalidOperationException("Normal text editing was not preserved.");
-            _dirty = false;
+            return _statusText.Text;
         }
 
         public void SetRunState(bool running, string message)
         {
-            _stopButton.Enabled = running;
-            _statusLabel.Text = message;
+            _stopButton.IsEnabled = running;
+            SetStatusText(message);
+        }
+
+        public void CommitPendingEdits()
+        {
+            for (int i = 0; i < _inspectorBody.Children.Count; i++)
+            {
+                NumericStepper stepper = _inspectorBody.Children[i] as NumericStepper;
+                if (stepper != null)
+                    stepper.Commit();
+            }
+        }
+
+        public ManualProgram GetProgram()
+        {
+            CommitPendingEdits();
+            ManualProgram program = new ManualProgram();
+            program.Blocks = ReadBlocks(_tree.Items);
+            return program;
         }
 
         public bool ConfirmClose()
         {
+            return ConfirmReplace();
+        }
+
+        private bool ConfirmReplace()
+        {
             if (!_dirty)
                 return true;
-            DialogResult result = MessageBox.Show(this,
-                "\u5f53\u524d\u6d41\u7a0b\u6709\u672a\u4fdd\u5b58\u7684\u4fee\u6539\uff0c\u662f\u5426\u4fdd\u5b58\uff1f",
-                "\u64cd\u4f5c\u6d41\u7a0b", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-            if (result == DialogResult.Yes)
+            MessageBoxResult result = MessageBox.Show(
+                Window.GetWindow(this),
+                "\u5F53\u524D\u6D41\u7A0B\u6709\u672A\u4FDD\u5B58\u7684\u4FEE\u6539\uFF0C\u662F\u5426\u4FDD\u5B58\uFF1F",
+                "\u64CD\u4F5C\u6D41\u7A0B", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            if (result == MessageBoxResult.Yes)
                 return SaveProgram();
-            return result == DialogResult.No;
+            return result == MessageBoxResult.No;
         }
 
-        private static void AddToolbarButton(FlowLayoutPanel toolbar, string text, EventHandler handler, bool soft = false, bool danger = false)
-        {
-            Button button;
-            if (soft)
-                button = UiChrome.SoftButton(text);
-            else if (danger)
-                button = UiChrome.PlainButton(text, UiChrome.Danger);
-            else
-                button = UiChrome.Button(text);
-            if (!soft && !danger)
-                button.BackColor = UiChrome.Surface;
-            button.Width = Math.Max(72, TextRenderer.MeasureText(text, button.Font).Width + 30);
-            button.Height = 32;
-            button.Margin = new Padding(0, 0, 6, 0);
-            button.Click += handler;
-            toolbar.Controls.Add(button);
-        }
-
-        private void NewProgram(object sender, EventArgs e)
+        private void NewProgram(object sender, RoutedEventArgs e)
         {
             if (!ConfirmReplace())
                 return;
-            _tree.Nodes.Clear();
+            _dragCandidate = null;
+            _tree.Items.Clear();
             _currentPath = null;
-            _dirty = false;
-            _heading.HideBadge();
-            UpdateBlockCount();
-            SetStatus("\u65b0\u5efa\u6d41\u7a0b\u5df2\u5c31\u7eea\u3002");
-            RenderProperties();
+            SetDirty(false);
+            UpdateCounts();
+            RenderInspector();
+            SetStatusText("\u65B0\u5EFA\u6D41\u7A0B\u5DF2\u5C31\u7EEA\u3002");
         }
 
-        private void OpenProgram(object sender, EventArgs e)
+        private void OpenProgram(object sender, RoutedEventArgs e)
         {
             if (!ConfirmReplace())
                 return;
-            using (OpenFileDialog dialog = new OpenFileDialog())
+            OpenFileDialog dialog = new OpenFileDialog();
+            dialog.Title = "\u6253\u5F00 JSON \u6D41\u7A0B";
+            dialog.Filter = "JSON \u6D41\u7A0B\u6587\u4EF6 (*.json)|*.json|\u6240\u6709\u6587\u4EF6 (*.*)|*.*";
+            dialog.Multiselect = false;
+            dialog.CheckFileExists = true;
+            if (dialog.ShowDialog(Window.GetWindow(this)) != true)
+                return;
+            try
             {
-                dialog.Title = "\u6253\u5f00 JSON \u6d41\u7a0b";
-                dialog.Filter = "JSON \u6d41\u7a0b\u6587\u4ef6 (*.json)|*.json|\u6240\u6709\u6587\u4ef6 (*.*)|*.*";
-                dialog.Multiselect = false;
-                dialog.CheckFileExists = true;
-                if (dialog.ShowDialog(this) != DialogResult.OK)
-                    return;
-                try
-                {
-                    ManualProgram program = ManualProgramStore.Load(dialog.FileName);
-                    LoadProgram(program);
-                    _currentPath = dialog.FileName;
-                    _dirty = false;
-                    _heading.HideBadge();
-                    SetStatus("\u64cd\u4f5c\u6d41\u7a0b\u5df2\u6253\u5f00\u3002");
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(this, ex.Message, "\u8bfb\u53d6\u5931\u8d25", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                }
+                ManualProgram program = ManualProgramStore.Load(dialog.FileName);
+                LoadProgram(program);
+                _currentPath = dialog.FileName;
+                SetDirty(false);
+                SetStatusText("\u64CD\u4F5C\u6D41\u7A0B\u5DF2\u6253\u5F00\u3002");
             }
-        }
-
-        private void SaveProgramClick(object sender, EventArgs e)
-        {
-            SaveProgram();
-        }
-
-        private void SaveAsProgramClick(object sender, EventArgs e)
-        {
-            SaveAsProgram();
+            catch (Exception ex)
+            {
+                MessageBox.Show(Window.GetWindow(this), ex.Message, "\u8BFB\u53D6\u5931\u8D25", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
 
         private bool SaveProgram()
@@ -3233,61 +2949,45 @@ namespace SimulateKeyboardInput
             try
             {
                 ManualProgramStore.Save(_currentPath, GetProgram());
-                _dirty = false;
-                _heading.SetBadge("\u2713  \u6240\u6709\u4fee\u6539\u5df2\u4fdd\u5b58", UiChrome.SuccessSoft, UiChrome.Success);
-                SetStatus("\u64cd\u4f5c\u6d41\u7a0b\u5df2\u4fdd\u5b58\u3002");
+                SetDirty(false);
+                SetStatusText("\u64CD\u4F5C\u6D41\u7A0B\u5DF2\u4FDD\u5B58\u3002");
                 return true;
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, ex.Message, "\u4fdd\u5b58\u5931\u8d25", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(Window.GetWindow(this), ex.Message, "\u4FDD\u5B58\u5931\u8D25", MessageBoxButton.OK, MessageBoxImage.Error);
                 return false;
             }
         }
 
         private bool SaveAsProgram()
         {
-            using (SaveFileDialog dialog = new SaveFileDialog())
+            SaveFileDialog dialog = new SaveFileDialog();
+            dialog.Title = "\u4FDD\u5B58 JSON \u6D41\u7A0B";
+            dialog.Filter = "JSON \u6D41\u7A0B\u6587\u4EF6 (*.json)|*.json|\u6240\u6709\u6587\u4EF6 (*.*)|*.*";
+            dialog.DefaultExt = "json";
+            dialog.AddExtension = true;
+            dialog.OverwritePrompt = true;
+            if (!String.IsNullOrEmpty(_currentPath))
             {
-                dialog.Title = "\u4fdd\u5b58 JSON \u6d41\u7a0b";
-                dialog.Filter = "JSON \u6d41\u7a0b\u6587\u4ef6 (*.json)|*.json|\u6240\u6709\u6587\u4ef6 (*.*)|*.*";
-                dialog.DefaultExt = "json";
-                dialog.AddExtension = true;
-                dialog.OverwritePrompt = true;
-                if (!String.IsNullOrEmpty(_currentPath))
-                {
-                    dialog.InitialDirectory = Path.GetDirectoryName(_currentPath);
-                    dialog.FileName = Path.GetFileName(_currentPath);
-                }
-                if (dialog.ShowDialog(this) != DialogResult.OK)
-                    return false;
-                try
-                {
-                    ManualProgramStore.Save(dialog.FileName, GetProgram());
-                    _currentPath = dialog.FileName;
-                    _dirty = false;
-                    _heading.SetBadge("\u2713  \u6240\u6709\u4fee\u6539\u5df2\u4fdd\u5b58", UiChrome.SuccessSoft, UiChrome.Success);
-                    SetStatus("\u64cd\u4f5c\u6d41\u7a0b\u5df2\u4fdd\u5b58\u3002");
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(this, ex.Message, "\u4fdd\u5b58\u5931\u8d25", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return false;
-                }
+                dialog.InitialDirectory = System.IO.Path.GetDirectoryName(_currentPath);
+                dialog.FileName = System.IO.Path.GetFileName(_currentPath);
             }
-        }
-
-        private bool ConfirmReplace()
-        {
-            if (!_dirty)
+            if (dialog.ShowDialog(Window.GetWindow(this)) != true)
+                return false;
+            try
+            {
+                ManualProgramStore.Save(dialog.FileName, GetProgram());
+                _currentPath = dialog.FileName;
+                SetDirty(false);
+                SetStatusText("\u64CD\u4F5C\u6D41\u7A0B\u5DF2\u4FDD\u5B58\u3002");
                 return true;
-            DialogResult result = MessageBox.Show(this,
-                "\u5f53\u524d\u6d41\u7a0b\u6709\u672a\u4fdd\u5b58\u7684\u4fee\u6539\uff0c\u662f\u5426\u4fdd\u5b58\uff1f",
-                "\u64cd\u4f5c\u6d41\u7a0b", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
-            if (result == DialogResult.Yes)
-                return SaveProgram();
-            return result == DialogResult.No;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(Window.GetWindow(this), ex.Message, "\u4FDD\u5B58\u5931\u8D25", MessageBoxButton.OK, MessageBoxImage.Error);
+                return false;
+            }
         }
 
         private void AddBlock(string type)
@@ -3302,588 +3002,754 @@ namespace SimulateKeyboardInput
             else
                 block.Value = String.Empty;
 
-            TreeNode node = CreateNode(block);
-            TreeNode selected = _tree.SelectedNode;
-            TreeNodeCollection destination;
+            TreeViewItem item = CreateItem(block);
+            TreeViewItem selected = _tree.SelectedItem as TreeViewItem;
+            ItemCollection destination;
             int index;
+
             if (selected == null)
             {
-                destination = _tree.Nodes;
+                destination = _tree.Items;
                 index = destination.Count;
             }
             else if (((ManualBlock)selected.Tag).Type == ManualBlock.Loop)
             {
-                destination = selected.Nodes;
+                destination = selected.Items;
                 index = destination.Count;
-                selected.Expand();
+                selected.IsExpanded = true;
             }
             else
             {
-                destination = selected.Parent == null ? _tree.Nodes : selected.Parent.Nodes;
-                index = selected.Index + 1;
+                TreeViewItem parent = FindParentItem(_tree.Items, selected);
+                destination = parent == null ? _tree.Items : parent.Items;
+                index = destination.IndexOf(selected) + 1;
             }
-            destination.Insert(index, node);
-            _tree.SelectedNode = node;
-            node.EnsureVisible();
-            MarkDirty();
+
+            destination.Insert(index, item);
+            item.IsSelected = true;
+            item.BringIntoView();
+            SetDirty(true);
+            UpdateCounts();
         }
 
-        private void DeleteSelectedBlock(object sender, EventArgs e)
+        private void DeleteSelectedBlock(object sender, RoutedEventArgs e)
         {
-            if (_tree.SelectedNode == null)
+            TreeViewItem selected = _tree.SelectedItem as TreeViewItem;
+            if (selected == null)
                 return;
-            TreeNode node = _tree.SelectedNode;
-            TreeNode next = node.NextNode ?? node.PrevNode ?? node.Parent;
-            node.Remove();
-            _tree.SelectedNode = next;
-            MarkDirty();
-        }
-
-        private void TreeItemDrag(object sender, ItemDragEventArgs e)
-        {
-            TreeNode node = e.Item as TreeNode;
-            if (node != null)
-                DoDragDrop(node, DragDropEffects.Move);
-        }
-
-        private void TreeDragEnter(object sender, DragEventArgs e)
-        {
-            e.Effect = e.Data.GetDataPresent(typeof(TreeNode)) ? DragDropEffects.Move : DragDropEffects.None;
-        }
-
-        private void TreeDragOver(object sender, DragEventArgs e)
-        {
-            TreeNode source = e.Data.GetData(typeof(TreeNode)) as TreeNode;
-            TreeNode target = _tree.GetNodeAt(_tree.PointToClient(new Point(e.X, e.Y)));
-            e.Effect = source != null && (target == null || (target != source && !IsDescendant(source, target))) ?
-                DragDropEffects.Move : DragDropEffects.None;
-        }
-
-        private void TreeDragDrop(object sender, DragEventArgs e)
-        {
-            TreeNode source = e.Data.GetData(typeof(TreeNode)) as TreeNode;
-            TreeNode target = _tree.GetNodeAt(_tree.PointToClient(new Point(e.X, e.Y)));
-            if (source == null || target == source || (target != null && IsDescendant(source, target)))
-                return;
-
-            TreeNodeCollection destination;
-            bool append;
-            if (target == null)
+            _dragCandidate = null;
+            TreeViewItem parent = FindParentItem(_tree.Items, selected);
+            ItemCollection container = parent == null ? _tree.Items : parent.Items;
+            int idx = container.IndexOf(selected);
+            container.Remove(selected);
+            if (container.Count > 0)
             {
-                destination = _tree.Nodes;
-                append = true;
+                TreeViewItem next = container[Math.Min(idx, container.Count - 1)] as TreeViewItem;
+                if (next != null)
+                    next.IsSelected = true;
             }
-            else if (((ManualBlock)target.Tag).Type == ManualBlock.Loop)
+            else if (parent != null)
             {
-                destination = target.Nodes;
-                append = true;
-                target.Expand();
+                parent.IsSelected = true;
             }
-            else
-            {
-                destination = target.Parent == null ? _tree.Nodes : target.Parent.Nodes;
-                append = false;
-            }
-
-            source.Remove();
-            int index = append ? destination.Count : target.Index + 1;
-            destination.Insert(index, source);
-            _tree.SelectedNode = source;
-            MarkDirty();
-        }
-
-        private static bool IsDescendant(TreeNode node, TreeNode possibleAncestor)
-        {
-            TreeNode current = node.Parent;
-            while (current != null)
-            {
-                if (current == possibleAncestor)
-                    return true;
-                current = current.Parent;
-            }
-            return false;
-        }
-
-        private TreeNode CreateNode(ManualBlock block)
-        {
-            TreeNode node = new TreeNode(FormatBlock(block));
-            node.Tag = block;
-            node.BackColor = UiChrome.BlockNodeColor(block.Type);
-            node.ForeColor = UiChrome.Text;
-            if (block.Type == ManualBlock.Loop && block.Children != null)
-            {
-                for (int i = 0; i < block.Children.Count; i++)
-                    node.Nodes.Add(CreateNode(block.Children[i]));
-            }
-            return node;
-        }
-
-        public void RefreshNodeColors()
-        {
-            RefreshNodeColorsRecursive(_tree.Nodes);
-            _tree.Invalidate();
-        }
-
-        private static void RefreshNodeColorsRecursive(TreeNodeCollection nodes)
-        {
-            foreach (TreeNode node in nodes)
-            {
-                ManualBlock block = node.Tag as ManualBlock;
-                if (block != null)
-                {
-                    node.BackColor = UiChrome.BlockNodeColor(block.Type);
-                    node.ForeColor = UiChrome.Text;
-                }
-                if (node.Nodes.Count > 0)
-                    RefreshNodeColorsRecursive(node.Nodes);
-            }
-        }
-
-        private static string FormatBlock(ManualBlock block)
-        {
-            if (block.Type == ManualBlock.Text)
-            {
-                string value = (block.Value ?? String.Empty).Replace("\r", " ").Replace("\n", " ");
-                if (value.Length > 32)
-                    value = value.Substring(0, 32) + "...";
-                return "\u8f93\u5165\u6587\u672c\uff1a\u300c" + value + "\u300d";
-            }
-            if (block.Type == ManualBlock.Key)
-                return "\u6309\u952e\uff1a\u300c" + (block.Value ?? String.Empty) + "\u300d";
-            if (block.Type == ManualBlock.Wait)
-                return "\u7b49\u5f85\uff1a" + block.Seconds.ToString("0.##", CultureInfo.CurrentCulture) + " \u79d2";
-            string count = block.MaxIterations == 0 ? "\u4e0d\u9650" :
-                block.MaxIterations.ToString(CultureInfo.CurrentCulture) + " \u6b21";
-            string duration = block.MaxDurationSeconds == 0 ? "\u4e0d\u9650" :
-                block.MaxDurationSeconds.ToString("0.##", CultureInfo.CurrentCulture) + " \u79d2";
-            return "\u5faa\u73af\uff1a" + count + " / \u6700\u957f " + duration;
+            SetDirty(true);
+            UpdateCounts();
+            RenderInspector();
         }
 
         private void LoadProgram(ManualProgram program)
         {
-            _tree.BeginUpdate();
-            try
-            {
-                _tree.Nodes.Clear();
-                for (int i = 0; i < program.Blocks.Count; i++)
-                    _tree.Nodes.Add(CreateNode(program.Blocks[i]));
-            }
-            finally
-            {
-                _tree.EndUpdate();
-            }
-            RenderProperties();
-            UpdateBlockCount();
+            _dragCandidate = null;
+            _tree.Items.Clear();
+            for (int i = 0; i < program.Blocks.Count; i++)
+                _tree.Items.Add(CreateItem(program.Blocks[i]));
+            UpdateCounts();
+            RenderInspector();
         }
 
-        private static List<ManualBlock> ReadBlocks(TreeNodeCollection nodes)
+        private static List<ManualBlock> ReadBlocks(ItemCollection items)
         {
             List<ManualBlock> blocks = new List<ManualBlock>();
-            for (int i = 0; i < nodes.Count; i++)
+            for (int i = 0; i < items.Count; i++)
             {
-                ManualBlock source = (ManualBlock)nodes[i].Tag;
-                ManualBlock block = new ManualBlock
+                TreeViewItem item = items[i] as TreeViewItem;
+                if (item == null)
+                    continue;
+                ManualBlock source = (ManualBlock)item.Tag;
+                ManualBlock copy = new ManualBlock
                 {
                     Type = source.Type,
                     Value = source.Value,
                     Seconds = source.Seconds,
                     MaxIterations = source.MaxIterations,
                     MaxDurationSeconds = source.MaxDurationSeconds,
-                    Children = ReadBlocks(nodes[i].Nodes)
+                    Children = ReadBlocks(item.Items)
                 };
-                blocks.Add(block);
+                blocks.Add(copy);
             }
             return blocks;
         }
 
-        private void RenderProperties()
+        private TreeViewItem CreateItem(ManualBlock block)
         {
-            _propertiesPanel.Controls.Clear();
-            _stretchControls.Clear();
-            TreeNode node = _tree.SelectedNode;
-            if (node == null)
+            TreeViewItem item = new TreeViewItem();
+            item.Tag = block;
+            item.Header = BuildBlockCardHeader(block);
+            item.IsExpanded = true;
+            item.SetResourceReference(ItemsControl.ItemContainerStyleProperty, "FlowTreeItemStyle");
+            if (block.Type == ManualBlock.Loop && block.Children != null)
             {
-                _selectionLabel.Text = "\u79ef\u6728\u5c5e\u6027";
-                Label empty = UiChrome.Label("\u5148\u9009\u62e9\u4e00\u4e2a\u79ef\u6728\uff0c\u5728\u8fd9\u91cc\u4fee\u6539\u53c2\u6570\u3002", 8.5F, UiChrome.Muted);
-                empty.Location = new Point(20, 24);
-                _propertiesPanel.Controls.Add(empty);
+                for (int i = 0; i < block.Children.Count; i++)
+                    item.Items.Add(CreateItem(block.Children[i]));
+            }
+            return item;
+        }
+
+        private static UIElement BuildBlockCardHeader(ManualBlock block)
+        {
+            string accentKey;
+            string softKey;
+            string typeLabel;
+            string summary;
+
+            if (block.Type == ManualBlock.Text)
+            {
+                accentKey = "BlockTextAccent";
+                softKey = "BlockTextSoft";
+                typeLabel = "\u6587\u672C";
+                string val = (block.Value ?? String.Empty).Replace("\r", " ").Replace("\n", " ");
+                if (val.Length > 34)
+                    val = val.Substring(0, 34) + "\u2026";
+                summary = val.Length == 0 ? "\uFF08\u7A7A\u6587\u672C\uFF09" : val;
+            }
+            else if (block.Type == ManualBlock.Key)
+            {
+                accentKey = "BlockKeyAccent";
+                softKey = "BlockKeySoft";
+                typeLabel = "\u6309\u952E";
+                summary = String.IsNullOrEmpty(block.Value) ? "\uFF08\u672A\u8BBE\u7F6E\uFF09" : block.Value;
+            }
+            else if (block.Type == ManualBlock.Wait)
+            {
+                accentKey = "BlockWaitAccent";
+                softKey = "BlockWaitSoft";
+                typeLabel = "\u7B49\u5F85";
+                summary = block.Seconds.ToString("0.##", CultureInfo.CurrentCulture) + " \u79D2";
+            }
+            else
+            {
+                accentKey = "BlockLoopAccent";
+                softKey = "BlockLoopSoft";
+                typeLabel = "\u5FAA\u73AF";
+                string count = block.MaxIterations == 0 ? "\u4E0D\u9650\u6B21\u6570" : block.MaxIterations.ToString(CultureInfo.CurrentCulture) + " \u6B21";
+                string dur = block.MaxDurationSeconds == 0 ? "\u4E0D\u9650\u65F6\u957F" : "\u6700\u957F " + block.MaxDurationSeconds.ToString("0.##", CultureInfo.CurrentCulture) + " \u79D2";
+                summary = count + "  \u00B7  " + dur;
+            }
+
+            Grid grid = new Grid();
+            grid.Height = 36;
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            Border leftBar = new Border();
+            leftBar.CornerRadius = new CornerRadius(3, 0, 0, 3);
+            leftBar.Margin = new Thickness(0, 4, 0, 4);
+            leftBar.SetResourceReference(Border.BackgroundProperty, accentKey);
+
+            Border pill = new Border();
+            pill.CornerRadius = new CornerRadius(5);
+            pill.Padding = new Thickness(7, 2, 7, 2);
+            pill.Margin = new Thickness(9, 0, 9, 0);
+            pill.VerticalAlignment = VerticalAlignment.Center;
+            pill.SetResourceReference(Border.BackgroundProperty, softKey);
+
+            TextBlock pillText = new TextBlock { Text = typeLabel, FontSize = 11, FontWeight = FontWeights.SemiBold };
+            pillText.SetResourceReference(TextBlock.ForegroundProperty, accentKey);
+            pill.Child = pillText;
+
+            TextBlock summaryText = new TextBlock();
+            summaryText.Text = summary;
+            summaryText.FontSize = 12.5;
+            summaryText.VerticalAlignment = VerticalAlignment.Center;
+            summaryText.TextTrimming = TextTrimming.CharacterEllipsis;
+            summaryText.Margin = new Thickness(0, 0, 10, 0);
+            if (block.Type == ManualBlock.Key)
+            {
+                summaryText.FontFamily = new FontFamily("Cascadia Mono, Consolas, Segoe UI");
+                summaryText.FontWeight = FontWeights.SemiBold;
+            }
+            summaryText.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+
+            Grid.SetColumn(leftBar, 0);
+            Grid.SetColumn(pill, 1);
+            Grid.SetColumn(summaryText, 2);
+            grid.Children.Add(leftBar);
+            grid.Children.Add(pill);
+            grid.Children.Add(summaryText);
+            return grid;
+        }
+
+        private void UpdateItemVisual(TreeViewItem item, ManualBlock block)
+        {
+            item.Header = BuildBlockCardHeader(block);
+        }
+
+        private void RenderInspector()
+        {
+            _inspectorBody.Children.Clear();
+            TreeViewItem selected = _tree.SelectedItem as TreeViewItem;
+            if (selected == null)
+            {
+                _inspectorTitle.Text = "\u5C5E\u6027\u68C0\u67E5\u5668";
+                TextBlock empty = new TextBlock();
+                empty.Text = "\u5728\u5DE6\u4FA7\u9009\u4E2D\u4E00\u4E2A\u79EF\u6728\u5373\u53EF\u7F16\u8F91\u5176\u53C2\u6570\u3002";
+                empty.FontSize = 12.5;
+                empty.TextWrapping = TextWrapping.Wrap;
+                empty.Margin = new Thickness(0, 8, 0, 0);
+                empty.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+                _inspectorBody.Children.Add(empty);
                 return;
             }
 
-            ManualBlock block = (ManualBlock)node.Tag;
-            _loadingProperties = true;
+            ManualBlock block = (ManualBlock)selected.Tag;
+            _loadingInspector = true;
             try
             {
                 if (block.Type == ManualBlock.Text || block.Type == ManualBlock.Key)
                 {
-                    _selectionLabel.Text = block.Type == ManualBlock.Text ? "\u8f93\u5165\u79ef\u6728" : "\u6309\u952e\u79ef\u6728";
-                    AddPropertyLabel("\u8f93\u5165\u65b9\u5f0f", 15);
-                    ComboBox mode = new ComboBox();
-                    mode.DropDownStyle = ComboBoxStyle.DropDownList;
-                    mode.FlatStyle = FlatStyle.Standard;
-                    mode.BackColor = UiChrome.Surface;
-                    mode.ForeColor = UiChrome.Text;
-                    mode.Font = UiChrome.Font();
-                    mode.Items.Add("\u6587\u672c");
-                    mode.Items.Add("\u6309\u952e/\u7ec4\u5408\u952e");
-                    mode.SelectedIndex = block.Type == ManualBlock.Text ? 0 : 1;
-                    mode.Location = new Point(20, 40);
-                    mode.Width = Math.Max(180, _propertiesPanel.ClientSize.Width - 42);
-                    _propertiesPanel.Controls.Add(mode);
-                    _stretchControls.Add(mode);
+                    _inspectorTitle.Text = block.Type == ManualBlock.Text ? "\u6587\u672C\u8F93\u5165\u79EF\u6728" : "\u6309\u952E\u7EC4\u5408\u79EF\u6728";
+                    AddFieldLabel("\u8F93\u5165\u6A21\u5F0F");
 
-                    AddPropertyLabel("\u8f93\u5165\u5185\u5bb9", 82);
-                    TextBox value = block.Type == ManualBlock.Key ? (TextBox)new KeyCaptureTextBox() : new TextBox();
-                    UiChrome.StyleTextBox(value);
-                    value.Text = block.Value ?? String.Empty;
-                    value.MaxLength = block.Type == ManualBlock.Text ? 100000 : 100;
-                    value.Location = new Point(20, 105);
-                    value.Width = Math.Max(180, _propertiesPanel.ClientSize.Width - 42);
-                    value.Multiline = block.Type == ManualBlock.Text;
-                    value.Height = value.Multiline ? 138 : 24;
-                    value.ScrollBars = value.Multiline ? ScrollBars.Vertical : ScrollBars.None;
-                    _propertiesPanel.Controls.Add(value);
-                    _stretchControls.Add(value);
+                    Border segTrack = new Border();
+                    segTrack.CornerRadius = new CornerRadius(8);
+                    segTrack.Padding = new Thickness(3);
+                    segTrack.Margin = new Thickness(0, 0, 0, 14);
+                    segTrack.SetResourceReference(Border.BackgroundProperty, "BgSurfaceAlt");
+                    Grid segGrid = new Grid();
+                    segGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    segGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-                    mode.SelectedIndexChanged += delegate
+                    Button textModeBtn = CreateSegmentChoice("\u6587\u672C", block.Type == ManualBlock.Text);
+                    Button keyModeBtn = CreateSegmentChoice("\u6309\u952E / \u7EC4\u5408\u952E", block.Type == ManualBlock.Key);
+                    textModeBtn.Click += delegate
                     {
-                        if (_loadingProperties)
-                            return;
-                        block.Type = mode.SelectedIndex == 0 ? ManualBlock.Text : ManualBlock.Key;
-                        UpdateNode(node, block);
-                        MarkDirty();
-                        RenderProperties();
+                        if (_loadingInspector || block.Type == ManualBlock.Text) return;
+                        block.Type = ManualBlock.Text;
+                        UpdateItemVisual(selected, block);
+                        SetDirty(true);
+                        RenderInspector();
                     };
-                    value.TextChanged += delegate
+                    keyModeBtn.Click += delegate
                     {
-                        if (_loadingProperties)
-                            return;
-                        block.Value = value.Text;
-                        UpdateNode(node, block);
-                        MarkDirty();
+                        if (_loadingInspector || block.Type == ManualBlock.Key) return;
+                        block.Type = ManualBlock.Key;
+                        UpdateItemVisual(selected, block);
+                        SetDirty(true);
+                        RenderInspector();
                     };
+                    Grid.SetColumn(textModeBtn, 0);
+                    Grid.SetColumn(keyModeBtn, 1);
+                    segGrid.Children.Add(textModeBtn);
+                    segGrid.Children.Add(keyModeBtn);
+                    segTrack.Child = segGrid;
+                    _inspectorBody.Children.Add(segTrack);
+
                     if (block.Type == ManualBlock.Key)
                     {
-                        Label hint = UiChrome.Label("\u70b9\u51fb\u6846\u540e\u76f4\u63a5\u6309\u952e\uff08\u5982 PageUp\uff09", 8.0F, UiChrome.Muted);
-                        hint.Location = new Point(20, 137);
-                        _propertiesPanel.Controls.Add(hint);
+                        AddFieldLabel("\u5F55\u5236\u6309\u952E\u6216\u7EC4\u5408\u952E");
+                        WpfKeyCaptureBox capture = new WpfKeyCaptureBox();
+                        capture.Text = block.Value ?? String.Empty;
+                        capture.TextChanged += delegate
+                        {
+                            if (_loadingInspector) return;
+                            block.Value = capture.Text;
+                            UpdateItemVisual(selected, block);
+                            SetDirty(true);
+                        };
+                        _inspectorBody.Children.Add(capture);
+                        AddHint("\u70B9\u51FB\u4E0A\u65B9\u952E\u5E3D\u6846\u540E\u76F4\u63A5\u6309\u4E0B\u5B9E\u9645\u6309\u952E\uFF08\u5982 PageUp\u3001Ctrl+PageUp\u3001Tab\u3001Enter\uFF09\u3002");
                     }
                     else
                     {
-                        Label hint = UiChrome.Label("\u6587\u672c\u5c06\u6309\u539f\u6837\u8f93\u5165\uff0c\u6362\u884c\u4f1a\u6a21\u62df\u4e3a Enter\u3002", 8.0F, UiChrome.Muted);
-                        hint.Location = new Point(20, 250);
-                        _propertiesPanel.Controls.Add(hint);
+                        AddFieldLabel("\u8F93\u5165\u6587\u672C\u5185\u5BB9");
+                        TextBox box = new TextBox();
+                        box.AcceptsReturn = true;
+                        box.AcceptsTab = true;
+                        box.TextWrapping = TextWrapping.Wrap;
+                        box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                        box.Height = 148;
+                        box.Padding = new Thickness(10, 8, 10, 8);
+                        box.FontSize = 12.5;
+                        box.BorderThickness = new Thickness(1);
+                        box.SetResourceReference(TextBox.BackgroundProperty, "BgEditor");
+                        box.SetResourceReference(TextBox.ForegroundProperty, "TextPrimary");
+                        box.SetResourceReference(TextBox.BorderBrushProperty, "BorderSubtle");
+                        box.SetResourceReference(TextBox.CaretBrushProperty, "AccentBrush");
+                        box.MaxLength = 100000;
+                        box.Text = block.Value ?? String.Empty;
+                        box.TextChanged += delegate
+                        {
+                            if (_loadingInspector) return;
+                            block.Value = box.Text;
+                            UpdateItemVisual(selected, block);
+                            SetDirty(true);
+                        };
+                        _inspectorBody.Children.Add(box);
+                        AddHint("\u6587\u672C\u5C06\u6309\u539F\u6837\u8F93\u5165\uFF0C\u6362\u884C\u4F1A\u6A21\u62DF\u4E3A Enter\uFF0C\u5236\u8868\u7B26\u6A21\u62DF\u4E3A Tab\u3002");
                     }
                 }
                 else if (block.Type == ManualBlock.Wait)
                 {
-                    _selectionLabel.Text = "\u7b49\u5f85\u79ef\u6728";
-                    AddPropertyLabel("\u7b49\u5f85\u65f6\u95f4\uff08\u79d2\uff09", 15);
-                    NumericUpDown seconds = new NumericUpDown();
-                    UiChrome.StyleNumeric(seconds);
+                    _inspectorTitle.Text = "\u7B49\u5F85\u79EF\u6728";
+                    AddFieldLabel("\u7B49\u5F85\u65F6\u957F\uFF08\u79D2\uFF0C0.01 \u2013 3600\uFF09");
+                    NumericStepper seconds = new NumericStepper();
                     seconds.DecimalPlaces = 2;
                     seconds.Minimum = 0.01M;
                     seconds.Maximum = 3600M;
                     seconds.Increment = 0.1M;
+                    seconds.Width = 156;
+                    seconds.HorizontalAlignment = HorizontalAlignment.Left;
                     seconds.Value = (decimal)block.Seconds;
-                    seconds.Location = new Point(16, 39);
-                    seconds.Width = 150;
                     seconds.ValueChanged += delegate
                     {
-                        if (_loadingProperties)
-                            return;
+                        if (_loadingInspector) return;
                         block.Seconds = (double)seconds.Value;
-                        UpdateNode(node, block);
-                        MarkDirty();
+                        UpdateItemVisual(selected, block);
+                        SetDirty(true);
                     };
-                    _propertiesPanel.Controls.Add(seconds);
+                    _inspectorBody.Children.Add(seconds);
+
+                    StackPanel presets = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
+                    decimal[] waitPresets = new decimal[] { 0.2M, 0.5M, 1.0M, 3.0M };
+                    for (int i = 0; i < waitPresets.Length; i++)
+                    {
+                        decimal p = waitPresets[i];
+                        Button chip = new Button();
+                        chip.Content = p.ToString("0.#", CultureInfo.InvariantCulture) + "s";
+                        chip.SetResourceReference(Button.StyleProperty, "PresetChipButton");
+                        chip.Margin = new Thickness(0, 0, 6, 0);
+                        chip.Click += delegate { seconds.Value = p; };
+                        presets.Children.Add(chip);
+                    }
+                    _inspectorBody.Children.Add(presets);
                 }
                 else
                 {
-                    _selectionLabel.Text = "\u5faa\u73af\u79ef\u6728";
-                    AddPropertyLabel("\u5faa\u73af\u6b21\u6570\u4e0a\u9650", 15);
-                    NumericUpDown iterations = new NumericUpDown();
-                    UiChrome.StyleNumeric(iterations);
+                    _inspectorTitle.Text = "\u5FAA\u73AF\u79EF\u6728";
+                    AddFieldLabel("\u5FAA\u73AF\u6B21\u6570\u4E0A\u9650\uFF080 \u8868\u793A\u4E0D\u9650\uFF09");
+                    NumericStepper iterations = new NumericStepper();
                     iterations.Minimum = 0;
                     iterations.Maximum = 1000000;
+                    iterations.Increment = 1;
+                    iterations.Width = 156;
+                    iterations.HorizontalAlignment = HorizontalAlignment.Left;
                     iterations.Value = block.MaxIterations;
-                    iterations.Location = new Point(16, 39);
-                    iterations.Width = 150;
-                    _propertiesPanel.Controls.Add(iterations);
-                    AddPropertyLabel("0 \u8868\u793a\u4e0d\u9650", 65);
-                    AddPropertyLabel("\u6700\u957f\u8fd0\u884c\u65f6\u95f4\uff08\u79d2\uff09", 95);
-                    NumericUpDown duration = new NumericUpDown();
-                    UiChrome.StyleNumeric(duration);
+                    iterations.ValueChanged += delegate
+                    {
+                        if (_loadingInspector) return;
+                        block.MaxIterations = (int)iterations.Value;
+                        UpdateItemVisual(selected, block);
+                        SetDirty(true);
+                    };
+                    _inspectorBody.Children.Add(iterations);
+
+                    AddFieldLabel("\u6700\u957F\u8FD0\u884C\u65F6\u95F4\uFF08\u79D2\uFF0C0 \u8868\u793A\u4E0D\u9650\uFF09", 14);
+                    NumericStepper duration = new NumericStepper();
                     duration.DecimalPlaces = 2;
                     duration.Minimum = 0;
                     duration.Maximum = 86400;
                     duration.Increment = 1;
+                    duration.Width = 156;
+                    duration.HorizontalAlignment = HorizontalAlignment.Left;
                     duration.Value = (decimal)block.MaxDurationSeconds;
-                    duration.Location = new Point(16, 119);
-                    duration.Width = 150;
-                    _propertiesPanel.Controls.Add(duration);
-                    AddPropertyLabel("0 \u8868\u793a\u4e0d\u9650", 145);
-                    AddPropertyLabel("\u6b21\u6570\u6216\u8fd0\u884c\u65f6\u95f4\u81f3\u5c11\u8bbe\u7f6e\u4e00\u9879\uff1b\u8fbe\u5230\u4efb\u4e00\u4e0a\u9650\u5373\u9000\u51fa\u3002", 178);
-
-                    iterations.ValueChanged += delegate
-                    {
-                        if (_loadingProperties)
-                            return;
-                        block.MaxIterations = (int)iterations.Value;
-                        UpdateNode(node, block);
-                        MarkDirty();
-                    };
                     duration.ValueChanged += delegate
                     {
-                        if (_loadingProperties)
-                            return;
+                        if (_loadingInspector) return;
                         block.MaxDurationSeconds = (double)duration.Value;
-                        UpdateNode(node, block);
-                        MarkDirty();
+                        UpdateItemVisual(selected, block);
+                        SetDirty(true);
                     };
+                    _inspectorBody.Children.Add(duration);
+                    AddHint("\u6B21\u6570\u6216\u65F6\u957F\u81F3\u5C11\u8BBE\u7F6E\u4E00\u9879\uFF1B\u4EFB\u4E00\u4E0A\u9650\u5148\u5230\u8FBE\u65F6\u81EA\u52A8\u9000\u51FA\u5FAA\u73AF\u3002");
                 }
             }
             finally
             {
-                _loadingProperties = false;
+                _loadingInspector = false;
             }
-            LayoutPropertyWidths();
         }
 
-        private void AddPropertyLabel(string text, int top)
+        private static Button CreateSegmentChoice(string text, bool active)
         {
-            Label label = UiChrome.Label(text, 8.5F, UiChrome.Muted);
-            label.Location = new Point(20, top);
-            _propertiesPanel.Controls.Add(label);
+            Button btn = new Button();
+            btn.Content = text;
+            btn.Height = 28;
+            btn.FontSize = 12;
+            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Medium;
+            btn.SetResourceReference(Button.StyleProperty, active ? "SecondaryButton" : "GhostButton");
+            if (active)
+                btn.SetResourceReference(Button.ForegroundProperty, "AccentTextBrush");
+            return btn;
         }
 
-        private void UpdateNode(TreeNode node, ManualBlock block)
+        private void AddFieldLabel(string text, double topMargin = 0)
         {
-            node.Text = FormatBlock(block);
-            node.BackColor = UiChrome.BlockNodeColor(block.Type);
-            node.ForeColor = UiChrome.Text;
+            TextBlock label = new TextBlock();
+            label.Text = text;
+            label.FontSize = 12;
+            label.FontWeight = FontWeights.SemiBold;
+            label.Margin = new Thickness(0, topMargin, 0, 6);
+            label.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+            _inspectorBody.Children.Add(label);
         }
 
-        private void MarkDirty()
+        private void AddHint(string text)
         {
-            _dirty = true;
-            _heading.SetBadge("\u25cf  \u6709\u672a\u4fdd\u5b58\u7684\u4fee\u6539", UiChrome.WarningSoft, UiChrome.Warning);
-            UpdateBlockCount();
-            SetStatus("\u6709\u672a\u4fdd\u5b58\u7684\u4fee\u6539\u3002");
+            TextBlock hint = new TextBlock();
+            hint.Text = text;
+            hint.FontSize = 11.5;
+            hint.TextWrapping = TextWrapping.Wrap;
+            hint.Margin = new Thickness(0, 8, 0, 0);
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+            _inspectorBody.Children.Add(hint);
         }
 
-        private void UpdateBlockCount()
+        private void SetDirty(bool dirty)
         {
-            int count = _tree.GetNodeCount(true);
-            _blockCountLabel.Text = count.ToString(CultureInfo.CurrentCulture) +
-                " \u4e2a\u79ef\u6728 \u00b7 \u6309\u987a\u5e8f\u6267\u884c";
-            if (_emptyFlow != null)
-                _emptyFlow.Visible = count == 0;
+            _dirty = dirty;
+            _dirtyDot.Visibility = dirty ? Visibility.Visible : Visibility.Collapsed;
+            _fileBadgeText.Text = String.IsNullOrEmpty(_currentPath)
+                ? "\u672A\u547D\u540D\u6D41\u7A0B"
+                : System.IO.Path.GetFileName(_currentPath);
         }
 
-        private void LayoutEmptyFlow()
+        private void UpdateCounts()
         {
-            if (_emptyFlow == null || _emptyFlow.Parent == null)
-                return;
-            int width = _emptyFlow.Parent.ClientSize.Width;
-            int top = _tree.Top + Math.Max(0, (_tree.Height - _emptyFlow.Height) / 2);
-            _emptyFlow.Location = new Point(Math.Max(0, (width - _emptyFlow.Width) / 2), top);
+            int count = CountItems(_tree.Items);
+            _countBadge.Text = count + " \u4E2A\u6B65\u9AA4";
+            _emptyState.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        private void LayoutPropertyWidths()
+        private static int CountItems(ItemCollection items)
         {
-            int width = Math.Max(160, _propertiesPanel.ClientSize.Width - 40 - SystemInformation.VerticalScrollBarWidth);
-            for (int i = 0; i < _stretchControls.Count; i++)
-                _stretchControls[i].Width = width;
-        }
-
-        private void SetStatus(string text)
-        {
-            _statusLabel.Text = text;
-        }
-    }
-
-    public sealed class ShortcutDialog : Form
-    {
-        private readonly TextBox _captureBox;
-        private readonly Label _messageLabel;
-        private readonly Button _saveButton;
-
-        public ShortcutConfiguration SelectedShortcut { get; private set; }
-
-        public ShortcutDialog(ShortcutConfiguration current)
-        {
-            Text = "\u4fee\u6539\u5168\u5c40\u5feb\u6377\u952e";
-            ClientSize = new Size(460, 238);
-            BackColor = UiChrome.Surface;
-            ForeColor = UiChrome.Text;
-            Font = UiChrome.Font();
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterParent;
-            KeyPreview = true;
-
-            Label title = UiChrome.Label("\u4fee\u6539\u5168\u5c40\u5feb\u6377\u952e", 13.0F, UiChrome.Text, FontStyle.Bold);
-            title.Location = new Point(24, 20);
-            Label instruction = UiChrome.Label("\u70b9\u51fb\u4e0b\u65b9\u8f93\u5165\u6846\uff0c\u518d\u6309\u4e0b\u65b0\u7684\u5feb\u6377\u952e\u7ec4\u5408\u3002", 8.5F, UiChrome.Muted);
-            instruction.AutoSize = false;
-            instruction.Location = new Point(24, 57);
-            instruction.Size = new Size(412, 38);
-            instruction.Text += "\r\n\u7ec4\u5408\u4e2d\u81f3\u5c11\u5305\u542b Ctrl\u3001Alt \u6216 Shift \u4e4b\u4e00\u3002";
-
-            _captureBox = new TextBox();
-            UiChrome.StyleTextBox(_captureBox);
-            _captureBox.ReadOnly = true;
-            _captureBox.Location = new Point(24, 103);
-            _captureBox.Size = new Size(412, 32);
-            _captureBox.BackColor = UiChrome.SurfaceSoft;
-            _captureBox.Font = UiChrome.Font(11.0F, FontStyle.Bold);
-            _captureBox.TextAlign = HorizontalAlignment.Center;
-            _captureBox.Text = current.DisplayText();
-
-            _messageLabel = UiChrome.Label("\u7b49\u5f85\u6309\u952e\u2026", 8.0F, UiChrome.Muted);
-            _messageLabel.AutoSize = false;
-            _messageLabel.Location = new Point(24, 143);
-            _messageLabel.Size = new Size(412, 24);
-
-            _saveButton = UiChrome.Button("\u4fdd\u5b58\u5feb\u6377\u952e", true);
-            _saveButton.Location = new Point(328, 185);
-            _saveButton.Size = new Size(108, 34);
-            _saveButton.Enabled = false;
-            _saveButton.Click += delegate
+            int total = 0;
+            for (int i = 0; i < items.Count; i++)
             {
-                if (SelectedShortcut != null)
-                {
-                    DialogResult = DialogResult.OK;
-                    Close();
-                }
-            };
-
-            Button cancelButton = UiChrome.Button("\u53d6\u6d88");
-            cancelButton.Location = new Point(242, 185);
-            cancelButton.Size = new Size(76, 34);
-            cancelButton.DialogResult = DialogResult.Cancel;
-
-            Controls.Add(title);
-            Controls.Add(instruction);
-            Controls.Add(_captureBox);
-            Controls.Add(_messageLabel);
-            Controls.Add(_saveButton);
-            Controls.Add(cancelButton);
-            CancelButton = cancelButton;
-            Shown += delegate { _captureBox.Focus(); };
+                TreeViewItem item = items[i] as TreeViewItem;
+                if (item != null)
+                    total += 1 + CountItems(item.Items);
+            }
+            return total;
         }
 
-        protected override void OnKeyDown(KeyEventArgs e)
+        private void TreePreviewMouseDown(object sender, MouseButtonEventArgs e)
         {
-            if (e.KeyCode == Keys.Escape)
+            DependencyObject origin = e.OriginalSource as DependencyObject;
+            if (FindVisualParent<ToggleButton>(origin) != null)
             {
-                DialogResult = DialogResult.Cancel;
-                Close();
-                e.Handled = true;
-                e.SuppressKeyPress = true;
+                _dragCandidate = null;
                 return;
             }
+            _dragStartPoint = e.GetPosition(null);
+            _dragCandidate = FindVisualParent<TreeViewItem>(origin);
+        }
 
-            if (IsModifierKey(e.KeyCode))
-            {
-                e.Handled = true;
-                e.SuppressKeyPress = true;
+        private void TreePreviewMouseMove(object sender, MouseEventArgs e)
+        {
+            if (e.LeftButton != MouseButtonState.Pressed || _dragCandidate == null)
                 return;
-            }
-
-            uint modifiers = 0;
-            if (e.Control)
-                modifiers |= ShortcutConfiguration.ModifierControl;
-            if (e.Alt)
-                modifiers |= ShortcutConfiguration.ModifierAlt;
-            if (e.Shift)
-                modifiers |= ShortcutConfiguration.ModifierShift;
-
-            if (modifiers == 0)
+            Vector diff = _dragStartPoint - e.GetPosition(null);
+            if (Math.Abs(diff.X) > SystemParameters.MinimumHorizontalDragDistance ||
+                Math.Abs(diff.Y) > SystemParameters.MinimumVerticalDragDistance)
             {
-                _messageLabel.Text = "\u8bf7\u81f3\u5c11\u4f7f\u7528 Ctrl\u3001Alt \u6216 Shift \u4e2d\u7684\u4e00\u4e2a\u4fee\u9970\u952e\u3002";
+                TreeViewItem source = _dragCandidate;
+                _dragCandidate = null;
+                if (FindParentItem(_tree.Items, source) != null || _tree.Items.Contains(source))
+                    DragDrop.DoDragDrop(_tree, source, DragDropEffects.Move);
+            }
+        }
+
+        private void TreeDragOver(object sender, DragEventArgs e)
+        {
+            TreeViewItem source = e.Data.GetData(typeof(TreeViewItem)) as TreeViewItem;
+            TreeViewItem target = FindVisualParent<TreeViewItem>(e.OriginalSource as DependencyObject);
+            bool attached = source != null && (FindParentItem(_tree.Items, source) != null || _tree.Items.Contains(source));
+            bool valid = attached && (target == null || (target != source && !IsDescendant(source, target)));
+            e.Effects = valid ? DragDropEffects.Move : DragDropEffects.None;
+            e.Handled = true;
+        }
+
+        private void TreeDrop(object sender, DragEventArgs e)
+        {
+            TreeViewItem source = e.Data.GetData(typeof(TreeViewItem)) as TreeViewItem;
+            TreeViewItem target = FindVisualParent<TreeViewItem>(e.OriginalSource as DependencyObject);
+            MoveTreeItem(source, target);
+            e.Handled = true;
+        }
+
+        internal bool MoveTreeItem(TreeViewItem source, TreeViewItem target)
+        {
+            if (source == null || target == source || (target != null && IsDescendant(source, target)))
+                return false;
+
+            TreeViewItem oldParent = FindParentItem(_tree.Items, source);
+            bool isTopLevel = oldParent == null && _tree.Items.Contains(source);
+            if (oldParent == null && !isTopLevel)
+                return false;
+            ItemCollection oldContainer = oldParent == null ? _tree.Items : oldParent.Items;
+            int oldIndex = oldContainer.IndexOf(source);
+
+            ItemCollection destination;
+            bool append;
+            if (target == null)
+            {
+                destination = _tree.Items;
+                append = true;
+            }
+            else if (((ManualBlock)target.Tag).Type == ManualBlock.Loop)
+            {
+                destination = target.Items;
+                append = true;
+                target.IsExpanded = true;
             }
             else
             {
-                SelectedShortcut = new ShortcutConfiguration(modifiers, (uint)e.KeyCode);
-                _captureBox.Text = SelectedShortcut.DisplayText();
-                _messageLabel.Text = "\u6309\u201c\u4fdd\u5b58\u201d\u4f7f\u7528\u8be5\u5feb\u6377\u952e\u3002";
-                _saveButton.Enabled = true;
+                TreeViewItem targetParent = FindParentItem(_tree.Items, target);
+                destination = targetParent == null ? _tree.Items : targetParent.Items;
+                append = false;
             }
 
-            e.Handled = true;
-            e.SuppressKeyPress = true;
+            int projectedIndex;
+            if (oldContainer == destination)
+            {
+                int rawTarget = append ? destination.Count - 1 : destination.IndexOf(target);
+                projectedIndex = append ? destination.Count - 1 : (oldIndex < rawTarget ? rawTarget : rawTarget + 1);
+                if (projectedIndex == oldIndex)
+                    return false;
+            }
+
+            oldContainer.Remove(source);
+            int index = append ? destination.Count : destination.IndexOf(target) + 1;
+            destination.Insert(index, source);
+            source.IsSelected = true;
+            SetDirty(true);
+            return true;
         }
 
-        private static bool IsModifierKey(Keys key)
+        private static bool IsDescendant(TreeViewItem ancestor, TreeViewItem candidate)
         {
-            return key == Keys.ControlKey || key == Keys.ShiftKey || key == Keys.Menu ||
-                key == Keys.LControlKey || key == Keys.RControlKey ||
-                key == Keys.LShiftKey || key == Keys.RShiftKey ||
-                key == Keys.LMenu || key == Keys.RMenu;
+            for (int i = 0; i < ancestor.Items.Count; i++)
+            {
+                TreeViewItem child = ancestor.Items[i] as TreeViewItem;
+                if (child == candidate || (child != null && IsDescendant(child, candidate)))
+                    return true;
+            }
+            return false;
+        }
+
+        private static TreeViewItem FindParentItem(ItemCollection items, TreeViewItem target)
+        {
+            for (int i = 0; i < items.Count; i++)
+            {
+                TreeViewItem item = items[i] as TreeViewItem;
+                if (item == null)
+                    continue;
+                if (item.Items.Contains(target))
+                    return item;
+                TreeViewItem deeper = FindParentItem(item.Items, target);
+                if (deeper != null)
+                    return deeper;
+            }
+            return null;
+        }
+
+        private static T FindVisualParent<T>(DependencyObject current) where T : DependencyObject
+        {
+            while (current != null)
+            {
+                if (current is T)
+                    return (T)current;
+                if (current is Visual || current is System.Windows.Media.Media3D.Visual3D)
+                    current = VisualTreeHelper.GetParent(current);
+                else
+                    current = LogicalTreeHelper.GetParent(current);
+            }
+            return null;
+        }
+
+        internal void RunCaptureIntegrationSelfTest()
+        {
+            AddBlock(ManualBlock.Key);
+            WpfKeyCaptureBox capture = null;
+            for (int i = 0; i < _inspectorBody.Children.Count; i++)
+            {
+                if (_inspectorBody.Children[i] is WpfKeyCaptureBox)
+                    capture = (WpfKeyCaptureBox)_inspectorBody.Children[i];
+            }
+            if (capture == null)
+                throw new InvalidOperationException("Key block inspector did not render WpfKeyCaptureBox.");
+            _dirty = false;
+            if (!capture.CaptureWpfKey(Key.PageUp, ModifierKeys.None))
+                throw new InvalidOperationException("PageUp capture failed inside ManualFlowView.");
+            ManualProgram program = GetProgram();
+            if (capture.Text != "PageUp" || program.Blocks[0].Type != ManualBlock.Key ||
+                program.Blocks[0].Value != "PageUp" || !_dirty)
+                throw new InvalidOperationException("Captured PageUp was not persisted to ManualBlock.");
+
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "SimulateKeyboardInput-wpf-capture-" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                ManualProgramStore.Save(path, program);
+                LoadProgram(ManualProgramStore.Load(path));
+                if (GetProgram().Blocks[0].Value != "PageUp")
+                    throw new InvalidOperationException("Captured key chord did not survive JSON reload.");
+            }
+            finally
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            _tree.Items.Clear();
+            SetDirty(false);
+            UpdateCounts();
+
+            // Drag-and-drop safety: detached/deleted node must not resurrect, and cycle drop must be rejected.
+            AddBlock(ManualBlock.Loop);
+            TreeViewItem loopItem = (TreeViewItem)_tree.Items[0];
+            AddBlock(ManualBlock.Wait);
+            TreeViewItem childWait = (TreeViewItem)loopItem.Items[0];
+            if (MoveTreeItem(loopItem, childWait))
+                throw new InvalidOperationException("Dropping a loop onto its own child must be rejected.");
+            TreeViewItem detached = new TreeViewItem { Tag = new ManualBlock { Type = ManualBlock.Wait, Seconds = 1 } };
+            if (MoveTreeItem(detached, null))
+                throw new InvalidOperationException("Dropping a detached/deleted TreeViewItem must be rejected.");
+            _tree.Items.Clear();
+            SetDirty(false);
+            UpdateCounts();
         }
     }
 
-    public sealed class KeyboardForm : Form
+    public sealed class MainWindow : Window
     {
         private const int HotkeyId = 0x534B;
         private const int WmHotkey = 0x0312;
+        private const int WmGetMinMaxInfo = 0x0024;
+        private const uint MonitorDefaultToNearest = 0x00000002;
         private const uint ModNoRepeat = 0x4000;
         private const int VkControl = 0x11;
         private const int VkMenu = 0x12;
         private const int VkShift = 0x10;
 
-        private readonly Panel _shortcutBar;
-        private readonly Panel _titleBar;
-        private readonly Button _maximizeButton;
-        private readonly Button _themeToggleButton;
-        private readonly Label _breadcrumbCurrent;
-        private readonly FlowLayoutPanel _headerActions;
-        private readonly Label _readyLabel;
-        private readonly HotkeyDisplay _hotkeyDisplay;
-        private readonly Button _changeShortcutButton;
-        private readonly Label _statusLabel;
-        private readonly ToggleSwitch _intervalToggle;
-        private readonly NumericUpDown _intervalMillisecondsInput;
-        private readonly RoundedPanel _intervalControl;
-        private readonly Label _intervalDescription;
-        private readonly Label _intervalUnitLabel;
-        private readonly Panel _settingsBody;
-        private readonly Panel _settingsDivider;
-        private readonly RoundedPanel _infoBox;
-        private readonly Label _infoText;
-        private readonly DropZone _dropSurface;
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Win32Point { public int X; public int Y; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Win32Rect { public int Left; public int Top; public int Right; public int Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MinMaxInfo
+        {
+            public Win32Point Reserved;
+            public Win32Point MaxSize;
+            public Win32Point MaxPosition;
+            public Win32Point MinTrackSize;
+            public Win32Point MaxTrackSize;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct MonitorInfo
+        {
+            public int Size;
+            public Win32Rect Monitor;
+            public Win32Rect Work;
+            public uint Flags;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MonitorInfo lpmi);
+
+        private readonly Border _windowFrame;
+        private readonly Button _navTextBtn;
+        private readonly Button _navClipboardBtn;
+        private readonly Button _navManualBtn;
+        private readonly Ellipse _hotkeyDot;
+        private readonly StackPanel _hotkeyCapsPanel;
+        private readonly Button _hotkeyCapsule;
+        private readonly Button _themeBtn;
+        private readonly Button _maxBtn;
+
+        private readonly Grid _textView;
+        private readonly Grid _clipboardView;
+        private readonly ManualFlowView _manualView;
+
+        // Text Studio controls
+        private readonly StackPanel _fileEmptyBar;
+        private readonly Border _fileLoadedChip;
+        private readonly TextBlock _fileNameLabel;
+        private readonly TextBlock _fileSizeLabel;
+        private readonly TextBlock _textStatsLabel;
+        private readonly Border _textReadyBadge;
+        private readonly TextBlock _textReadyBadgeText;
         private readonly TextBox _textInput;
-        private readonly TextEditor _textEditor;
-        private readonly Button _replaceFileButton;
-        private readonly Label _dropHint;
-        private readonly Panel _dropEmpty;
-        private readonly RoundedPanel _selectedFile;
-        private readonly Label _selectedFileName;
-        private readonly Label _selectedFileSize;
-        private readonly Button _selectedFileRemove;
-        private readonly PageHeading _fileHeading;
-        private readonly ModernTabControl _sourceTabs;
-        private readonly ModernTabPage _manualTab;
-        private readonly ManualOperationPanel _manualPanel;
-        private readonly ModernTabPage _clipboardTab;
-        private readonly PageHeading _clipboardHeading;
-        private readonly TextEditor _clipboardPreview;
-        private readonly Label _clipboardStatusLabel;
-        private readonly ToggleSwitch _clipboardIntervalToggle;
-        private readonly NumericUpDown _clipboardIntervalMillisecondsInput;
-        private readonly RoundedPanel _clipboardIntervalControl;
-        private readonly Label _clipboardIntervalDescription;
-        private readonly Label _clipboardIntervalUnitLabel;
-        private readonly Panel _clipboardSettingsBody;
-        private readonly Panel _clipboardSettingsDivider;
-        private readonly RoundedPanel _clipboardInfoBox;
-        private readonly Label _clipboardInfoText;
-        private Func<string> _clipboardReader = KeyboardInput.ReadClipboardText;
+        private readonly TextBlock _textPlaceholder;
+        private readonly Border _dropOverlay;
+        private readonly Button _textModeFastBtn;
+        private readonly Button _textModePacedBtn;
+        private readonly StackPanel _textIntervalGroup;
+        private readonly NumericStepper _textIntervalStepper;
+
+        // Clipboard Live controls
+        private readonly Border _clipBadge;
+        private readonly TextBlock _clipBadgeText;
+        private readonly TextBox _clipPreview;
+        private readonly TextBlock _clipEmptyOverlay;
+        private readonly Button _clipModeFastBtn;
+        private readonly Button _clipModePacedBtn;
+        private readonly StackPanel _clipIntervalGroup;
+        private readonly NumericStepper _clipIntervalStepper;
+
+        // Bottom Status Bar
+        private readonly Ellipse _bottomStatusDot;
+        private readonly TextBlock _bottomStatusText;
+        private readonly TextBlock _bottomHotkeyHint;
+
+        private int _activeTab = 0; // 0=Text, 1=Clipboard, 2=Manual
+        private bool _textIntervalEnabled = false;
+        private bool _clipIntervalEnabled = false;
+        private string _fileStatus = "\u7B49\u5F85\u8F93\u5165\u6587\u672C\u6216\u9009\u62E9\u6587\u4EF6";
+        private string _clipboardStatus = "\u526A\u8D34\u677F\u5DF2\u5C31\u7EEA\uFF0C\u8BF7\u5148\u590D\u5236\u6587\u672C\u540E\u518D\u6309\u5FEB\u6377\u952E\u3002";
+        private string _manualStatus = "\u62D6\u52A8\u79EF\u6728\u53EF\u8C03\u6574\u987A\u5E8F\uFF0C\u653E\u5230\u5FAA\u73AF\u79EF\u6728\u4E0A\u53EF\u52A0\u5165\u5FAA\u73AF\u4F53\u3002";
+
+        private Func<string> _clipboardReader = ReadWpfClipboardText;
+
+        private static string ReadWpfClipboardText()
+        {
+            ExternalException lastError = null;
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
+                        return Clipboard.GetText(TextDataFormat.UnicodeText);
+                    if (Clipboard.ContainsText())
+                        return Clipboard.GetText();
+                    return String.Empty;
+                }
+                catch (ExternalException ex)
+                {
+                    lastError = ex;
+                    Thread.Sleep(20);
+                }
+            }
+            throw new IOException("\u526A\u8D34\u677F\u5F53\u524D\u88AB\u5176\u4ED6\u7A0B\u5E8F\u5360\u7528\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", lastError);
+        }
         private string _selectedPath;
         private ShortcutConfiguration _shortcut;
+        private HwndSource _hwndSource;
         private bool _hotkeyRegistered;
         private bool _isSending;
         private bool _manualRunning;
@@ -3901,980 +3767,718 @@ namespace SimulateKeyboardInput
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();
 
-        [DllImport("user32.dll")]
-        private static extern bool ReleaseCapture();
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr SendMessage(IntPtr handle, int message, IntPtr wParam, IntPtr lParam);
-
-        public KeyboardForm()
+        public MainWindow()
         {
             _shortcut = ShortcutConfiguration.Load();
-            Text = "\u952E\u76D8\u8F93\u5165\u52A9\u624B";
-            AutoScaleMode = AutoScaleMode.None;
-            BackColor = UiChrome.Background;
-            ForeColor = UiChrome.Text;
-            Font = UiChrome.Font();
-            FormBorderStyle = FormBorderStyle.None;
-            MaximizeBox = true;
-            StartPosition = FormStartPosition.CenterScreen;
+            Title = "KeyFlow \u00B7 \u952E\u76D8\u8F93\u5165\u52A9\u624B";
+            Width = 1040;
+            Height = 680;
+            MinWidth = 860;
+            MinHeight = 540;
+            WindowStyle = WindowStyle.None;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            FontFamily = new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI");
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+            UseLayoutRounding = true;
+            SnapsToDevicePixels = true;
+            InputMethod.SetIsInputMethodEnabled(this, false);
 
-            Rectangle workArea = Screen.PrimaryScreen.WorkingArea;
-            int clientWidth = Math.Max(920, Math.Min(1200, workArea.Width - 48));
-            int clientHeight = Math.Max(520, Math.Min(760, workArea.Height - 48));
-            ClientSize = new Size(clientWidth, clientHeight);
-            MinimumSize = new Size(
-                Math.Min(1120, workArea.Width - 16),
-                Math.Min(600, workArea.Height - 16));
-            Padding = new Padding(5);
+            WindowChrome chrome = new WindowChrome();
+            chrome.CaptionHeight = 54;
+            chrome.CornerRadius = new CornerRadius(0);
+            chrome.GlassFrameThickness = new Thickness(0);
+            chrome.ResizeBorderThickness = new Thickness(6);
+            WindowChrome.SetWindowChrome(this, chrome);
 
-            _titleBar = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = UiChrome.Surface };
-            BrandMark titleMark = new BrandMark { Location = new Point(10, 4) };
-            Label titleText = UiChrome.Label(Text, 9.0F, UiChrome.Text, FontStyle.Bold);
-            titleText.Location = new Point(49, 14);
-            Button closeButton = CreateWindowButton("\u00D7", "\u5173\u95ED", true);
-            closeButton.Click += delegate { Close(); };
-            _maximizeButton = CreateWindowButton("\u25A1", "\u6700\u5927\u5316", false);
-            _maximizeButton.Click += delegate { ToggleMaximize(); };
-            Button minimizeButton = CreateWindowButton("\u2212", "\u6700\u5C0F\u5316", false);
-            minimizeButton.Click += delegate { WindowState = FormWindowState.Minimized; };
-            Panel themeHost = new Panel { Dock = DockStyle.Right, Width = 92, BackColor = UiChrome.Surface, Padding = new Padding(4, 8, 8, 8) };
-            _themeToggleButton = UiChrome.Button(String.Empty);
-            _themeToggleButton.Dock = DockStyle.Fill;
-            _themeToggleButton.AccessibleName = "\u5207\u6362\u6DF1\u8272/\u6D45\u8272\u4E3B\u9898";
-            _themeToggleButton.Click += delegate { ToggleTheme(true); };
-            UpdateThemeButton();
-            themeHost.Controls.Add(_themeToggleButton);
-            _titleBar.Controls.Add(titleMark);
-            _titleBar.Controls.Add(titleText);
-            _titleBar.Controls.Add(themeHost);
-            _titleBar.Controls.Add(minimizeButton);
-            _titleBar.Controls.Add(_maximizeButton);
-            _titleBar.Controls.Add(closeButton);
-            Panel titleBarBorder = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = UiChrome.Line };
-            _titleBar.Controls.Add(titleBarBorder);
-            _titleBar.MouseDown += TitleBarMouseDown;
-            titleMark.MouseDown += TitleBarMouseDown;
-            titleText.MouseDown += TitleBarMouseDown;
-            _titleBar.DoubleClick += delegate { ToggleMaximize(); };
-            titleMark.DoubleClick += delegate { ToggleMaximize(); };
-            titleText.DoubleClick += delegate { ToggleMaximize(); };
+            ThemeManager.ApplyToWindow(this);
+            SetResourceReference(BackgroundProperty, "BgCanvas");
 
-            _shortcutBar = new Panel();
-            _shortcutBar.Dock = DockStyle.Top;
-            _shortcutBar.Height = 64;
-            _shortcutBar.BackColor = UiChrome.Surface;
-            _shortcutBar.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (Pen pen = new Pen(UiChrome.Line))
-                    e.Graphics.DrawLine(pen, 0, _shortcutBar.Height - 1, _shortcutBar.Width, _shortcutBar.Height - 1);
-            };
+            _windowFrame = new Border();
+            _windowFrame.BorderThickness = new Thickness(1);
+            _windowFrame.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            _windowFrame.SetResourceReference(Border.BackgroundProperty, "BgCanvas");
 
-            FlowLayoutPanel breadcrumb = new FlowLayoutPanel();
-            breadcrumb.AutoSize = true;
-            breadcrumb.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            breadcrumb.WrapContents = false;
-            breadcrumb.Location = new Point(26, 20);
-            breadcrumb.BackColor = UiChrome.Surface;
-            Label breadcrumbRoot = UiChrome.Label("\u5DE5\u4F5C\u533A", 8.5F, UiChrome.Muted);
-            breadcrumbRoot.Margin = new Padding(0, 2, 6, 0);
-            Label breadcrumbChevron = UiChrome.Label("\u203A", 9.0F, UiChrome.SubtleText);
-            breadcrumbChevron.Margin = new Padding(0, 0, 6, 0);
-            _breadcrumbCurrent = UiChrome.Label("\u6587\u672C\u6587\u4EF6\u8F93\u5165", 9.0F, UiChrome.Text, FontStyle.Bold);
-            _breadcrumbCurrent.Margin = new Padding(0, 1, 0, 0);
-            breadcrumb.Controls.Add(breadcrumbRoot);
-            breadcrumb.Controls.Add(breadcrumbChevron);
-            breadcrumb.Controls.Add(_breadcrumbCurrent);
-            _shortcutBar.Controls.Add(breadcrumb);
+            Grid rootGrid = new Grid();
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(54) });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
 
-            _headerActions = new FlowLayoutPanel();
-            _headerActions.AutoSize = true;
-            _headerActions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            _headerActions.WrapContents = false;
-            _headerActions.BackColor = UiChrome.Surface;
-            _readyLabel = UiChrome.Label("\u25CF  \u5FEB\u6377\u952E\u5DF2\u5C31\u7EEA", 8.0F, UiChrome.Success);
-            _readyLabel.Margin = new Padding(0, 6, 14, 0);
-            _hotkeyDisplay = new HotkeyDisplay();
-            _hotkeyDisplay.SetDisplay(_shortcut.DisplayText());
-            _hotkeyDisplay.Margin = new Padding(0, 2, 12, 0);
-            _changeShortcutButton = UiChrome.Button("\u4FEE\u6539");
-            _changeShortcutButton.Size = new Size(70, 32);
-            _changeShortcutButton.Margin = new Padding(0, 0, 0, 0);
-            _changeShortcutButton.Click += ChangeShortcut;
-            _headerActions.Controls.Add(_readyLabel);
-            _headerActions.Controls.Add(_hotkeyDisplay);
-            _headerActions.Controls.Add(_changeShortcutButton);
-            _shortcutBar.Controls.Add(_headerActions);
-            _shortcutBar.Resize += delegate { LayoutHeaderActions(); };
+            // ========== 1. UNIFIED TOP COMMAND HEADER ==========
+            Border headerBar = new Border();
+            headerBar.BorderThickness = new Thickness(0, 0, 0, 1);
+            headerBar.SetResourceReference(Border.BackgroundProperty, "BgSurface");
+            headerBar.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            headerBar.Padding = new Thickness(16, 0, 10, 0);
 
-            Panel workspace = new Panel { Dock = DockStyle.Fill, BackColor = UiChrome.Background };
-            Panel sidebar = new Panel { Dock = DockStyle.Left, Width = 210, BackColor = UiChrome.Surface };
+            Grid headerGrid = new Grid();
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            Label navHeading = UiChrome.Label("\u5DE5\u4F5C\u533A", 7.5F, UiChrome.Muted);
-            navHeading.Location = new Point(20, 24);
+            // Left: Minimalist Brand Mark
+            StackPanel brandPanel = new StackPanel();
+            brandPanel.Orientation = Orientation.Horizontal;
+            brandPanel.VerticalAlignment = VerticalAlignment.Center;
 
-            NavButton fileNav = new NavButton("\u6587\u672C\u6587\u4EF6\u8F93\u5165", NavIconKind.File);
-            fileNav.Location = new Point(14, 48);
-            fileNav.Size = new Size(182, 44);
-            fileNav.Click += delegate { _sourceTabs.SelectedIndex = 0; };
-            NavButton manualNav = new NavButton("\u624B\u52A8\u64CD\u4F5C\u79EF\u6728", NavIconKind.Manual);
-            manualNav.Location = new Point(14, 98);
-            manualNav.Size = new Size(182, 44);
-            manualNav.Click += delegate { _sourceTabs.SelectedIndex = 1; };
-            NavButton clipboardNav = new NavButton("\u526A\u8D34\u677F\u8F93\u5165", NavIconKind.Clipboard);
-            clipboardNav.Location = new Point(14, 148);
-            clipboardNav.Size = new Size(182, 44);
-            clipboardNav.Click += delegate { _sourceTabs.SelectedIndex = 2; };
+            Border logoBox = new Border();
+            logoBox.Width = 28;
+            logoBox.Height = 28;
+            logoBox.CornerRadius = new CornerRadius(7);
+            logoBox.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
+            System.Windows.Shapes.Path logoGlyph = new System.Windows.Shapes.Path();
+            logoGlyph.Data = Geometry.Parse("M 6 6 H 11 V 11 H 6 Z M 13 6 H 18 V 11 H 13 Z M 6 13 H 18 V 17 H 6 Z");
+            logoGlyph.Fill = Brushes.White;
+            logoGlyph.HorizontalAlignment = HorizontalAlignment.Center;
+            logoGlyph.VerticalAlignment = VerticalAlignment.Center;
+            logoBox.Child = logoGlyph;
 
-            Panel hintContainer = new Panel();
-            hintContainer.Dock = DockStyle.Bottom;
-            hintContainer.Height = 142;
-            hintContainer.Padding = new Padding(12, 0, 12, 12);
-            hintContainer.BackColor = UiChrome.Surface;
-            RoundedPanel sidebarHint = new RoundedPanel();
-            sidebarHint.Dock = DockStyle.Fill;
-            sidebarHint.Radius = 12;
-            sidebarHint.FillColor = UiChrome.SurfaceSoft;
-            sidebarHint.BorderColor = UiChrome.Line;
-            VectorIcon hintIcon = new VectorIcon();
-            hintIcon.Kind = VectorIconKind.Bolt;
-            hintIcon.Tint = UiChrome.Primary;
-            hintIcon.BackColor = UiChrome.SurfaceSoft;
-            hintIcon.Size = new Size(12, 12);
-            hintIcon.Location = new Point(14, 16);
-            Label hintTitle = UiChrome.Label("\u5168\u5C40\u5FEB\u901F\u89E6\u53D1", 8.5F, UiChrome.Text, FontStyle.Bold);
-            hintTitle.Location = new Point(32, 13);
-            Label hintText = UiChrome.Label("\u65E0\u9700\u505C\u7559\u5728\u672C\u7A97\u53E3\uFF0C\u5207\u6362\u5230\u76EE\u6807\u5E94\u7528\u540E\u6309\u5FEB\u6377\u952E\u5373\u53EF\u5F00\u59CB\u3002", 8.0F, UiChrome.Muted);
-            hintText.AutoSize = false;
-            hintText.Location = new Point(14, 44);
-            hintText.Size = new Size(150, 68);
-            sidebarHint.Resize += delegate { hintText.Width = Math.Max(60, sidebarHint.ClientSize.Width - 28); };
-            sidebarHint.Controls.Add(hintIcon);
-            sidebarHint.Controls.Add(hintTitle);
-            sidebarHint.Controls.Add(hintText);
-            hintContainer.Controls.Add(sidebarHint);
+            TextBlock brandTitle = new TextBlock();
+            brandTitle.Text = "KeyFlow";
+            brandTitle.FontSize = 14;
+            brandTitle.FontWeight = FontWeights.Bold;
+            brandTitle.VerticalAlignment = VerticalAlignment.Center;
+            brandTitle.Margin = new Thickness(9, 0, 0, 0);
+            brandTitle.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
 
-            Label version = UiChrome.Label("Keyboard Flow  \u00b7  v1.2.1", 7.0F, UiChrome.Muted);
-            version.Dock = DockStyle.Bottom;
-            version.Height = 34;
-            version.TextAlign = ContentAlignment.MiddleLeft;
-            version.Padding = new Padding(18, 0, 0, 0);
+            brandPanel.Children.Add(logoBox);
+            brandPanel.Children.Add(brandTitle);
 
-            sidebar.Controls.Add(navHeading);
-            sidebar.Controls.Add(fileNav);
-            sidebar.Controls.Add(manualNav);
-            sidebar.Controls.Add(clipboardNav);
-            sidebar.Controls.Add(hintContainer);
-            sidebar.Controls.Add(version);
-            Panel sidebarBorder = new Panel { Dock = DockStyle.Right, Width = 1, BackColor = UiChrome.Line };
-            sidebar.Controls.Add(sidebarBorder);
+            // Center: Floating Segmented Pill Navigation
+            Border navTrack = new Border();
+            navTrack.CornerRadius = new CornerRadius(9);
+            navTrack.Padding = new Thickness(3);
+            navTrack.HorizontalAlignment = HorizontalAlignment.Center;
+            navTrack.VerticalAlignment = VerticalAlignment.Center;
+            navTrack.SetResourceReference(Border.BackgroundProperty, "BgSurfaceAlt");
+            WindowChrome.SetIsHitTestVisibleInChrome(navTrack, true);
 
-            Panel mainHost = new Panel();
-            mainHost.Dock = DockStyle.Fill;
-            mainHost.BackColor = UiChrome.Background;
-            mainHost.Padding = new Padding(28, 22, 28, 16);
+            StackPanel navRow = new StackPanel { Orientation = Orientation.Horizontal };
+            _navTextBtn = CreateNavPill("\u6587\u672C\u8F93\u5165", 0);
+            _navClipboardBtn = CreateNavPill("\u526A\u8D34\u677F", 1);
+            _navManualBtn = CreateNavPill("\u6D41\u7A0B\u7F16\u6392", 2);
+            navRow.Children.Add(_navTextBtn);
+            navRow.Children.Add(_navClipboardBtn);
+            navRow.Children.Add(_navManualBtn);
+            navTrack.Child = navRow;
 
-            ModernTabPage filePage = new ModernTabPage("\u6587\u672C\u6587\u4EF6\u8F93\u5165");
-            filePage.BackColor = UiChrome.Background;
-            filePage.Padding = new Padding(0);
-            _manualTab = new ModernTabPage("\u624B\u52A8\u64CD\u4F5C\u79EF\u6728");
-            _manualTab.BackColor = UiChrome.Background;
-            _manualTab.Padding = new Padding(0);
-            _manualPanel = new ManualOperationPanel();
-            _manualTab.Controls.Add(_manualPanel);
-            _clipboardTab = new ModernTabPage("\u526A\u8D34\u677F\u8F93\u5165");
-            _clipboardTab.BackColor = UiChrome.Background;
-            _clipboardTab.Padding = new Padding(0);
+            // Right: Global Hotkey Capsule + Theme Toggle + Window Controls
+            StackPanel rightControls = new StackPanel();
+            rightControls.Orientation = Orientation.Horizontal;
+            rightControls.HorizontalAlignment = HorizontalAlignment.Right;
+            rightControls.VerticalAlignment = VerticalAlignment.Center;
+            WindowChrome.SetIsHitTestVisibleInChrome(rightControls, true);
 
-            _fileHeading = new PageHeading("\u6587\u672C\u6587\u4EF6\u8F93\u5165",
-                "\u9009\u62E9\u6587\u672C\u5185\u5BB9\uFF0C\u4EE5\u81EA\u7136\u3001\u53EF\u63A7\u7684\u8282\u594F\u8F93\u5165\u5230\u76EE\u6807\u7A97\u53E3\u3002");
-            _fileHeading.SetBadge("\u7B49\u5F85\u8F93\u5165\u5185\u5BB9", UiChrome.NeutralSoft, UiChrome.Muted);
+            _hotkeyCapsule = new Button();
+            _hotkeyCapsule.SetResourceReference(Button.StyleProperty, "SecondaryButton");
+            _hotkeyCapsule.Height = 30;
+            _hotkeyCapsule.Padding = new Thickness(9, 0, 9, 0);
+            _hotkeyCapsule.Margin = new Thickness(0, 0, 8, 0);
+            _hotkeyCapsule.ToolTip = "\u70B9\u51FB\u4FEE\u6539\u5168\u5C40\u89E6\u53D1\u5FEB\u6377\u952E";
+            _hotkeyCapsule.Click += ChangeShortcut;
 
-            Panel fileFooter = new Panel();
-            fileFooter.Dock = DockStyle.Bottom;
-            fileFooter.Height = 96;
-            fileFooter.BackColor = UiChrome.Background;
+            StackPanel capsuleInner = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _hotkeyDot = new Ellipse { Width = 7, Height = 7, Margin = new Thickness(0, 0, 7, 0) };
+            _hotkeyDot.SetResourceReference(Shape.FillProperty, "SuccessBrush");
+            _hotkeyCapsPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            capsuleInner.Children.Add(_hotkeyDot);
+            capsuleInner.Children.Add(_hotkeyCapsPanel);
+            _hotkeyCapsule.Content = capsuleInner;
+            RenderHeaderHotkeyCaps();
 
-            Panel stepsCard = UiChrome.Card();
-            stepsCard.Dock = DockStyle.Top;
-            stepsCard.Height = 56;
-            stepsCard.Paint += UiChrome.PaintCard;
-            TableLayoutPanel stepsLayout = new TableLayoutPanel();
-            stepsLayout.Dock = DockStyle.Fill;
-            stepsLayout.ColumnCount = 2;
-            stepsLayout.RowCount = 1;
-            stepsLayout.Padding = new Padding(16, 0, 16, 0);
-            stepsLayout.BackColor = UiChrome.Surface;
-            stepsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            stepsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            stepsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            _themeBtn = new Button();
+            _themeBtn.SetResourceReference(Button.StyleProperty, "WindowControlButton");
+            _themeBtn.Width = 32;
+            _themeBtn.Height = 30;
+            _themeBtn.Margin = new Thickness(0, 0, 6, 0);
+            _themeBtn.ToolTip = "\u5207\u6362\u6DF1\u8272 / \u6D45\u8272\u4E3B\u9898";
+            _themeBtn.Click += delegate { ToggleTheme(true); };
+            UpdateThemeIcon();
 
-            FlowLayoutPanel stepsTitle = new FlowLayoutPanel();
-            stepsTitle.AutoSize = true;
-            stepsTitle.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            stepsTitle.WrapContents = false;
-            stepsTitle.Anchor = AnchorStyles.Left;
-            stepsTitle.BackColor = UiChrome.Surface;
-            VectorIcon stepsIcon = new VectorIcon();
-            stepsIcon.Kind = VectorIconKind.Bolt;
-            stepsIcon.Tint = UiChrome.Primary;
-            stepsIcon.BackColor = UiChrome.Surface;
-            stepsIcon.Size = new Size(14, 14);
-            stepsIcon.Margin = new Padding(0, 0, 6, 0);
-            Label stepsTitleText = UiChrome.Label("\u5F00\u59CB\u8F93\u5165", 9.0F, UiChrome.Text, FontStyle.Bold);
-            stepsTitleText.Margin = new Padding(0, 0, 0, 0);
-            stepsTitle.Controls.Add(stepsIcon);
-            stepsTitle.Controls.Add(stepsTitleText);
+            Border winSep = new Border { Width = 1, Height = 16, Margin = new Thickness(2, 0, 6, 0) };
+            winSep.SetResourceReference(Border.BackgroundProperty, "BorderSubtle");
 
-            Label stepsText = UiChrome.Label(
-                "1  \u8F93\u5165\u6216\u9009\u62E9\u6587\u672C   \u2192   2  \u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3   \u2192   3  \u6309\u4E0B\u5168\u5C40\u5FEB\u6377\u952E",
-                8.0F, UiChrome.Muted);
-            stepsText.AutoSize = false;
-            stepsText.Dock = DockStyle.Fill;
-            stepsText.TextAlign = ContentAlignment.MiddleLeft;
-            stepsText.AutoEllipsis = true;
-            stepsText.Margin = new Padding(20, 0, 12, 0);
+            Button minBtn = new Button { Content = "\u2212" };
+            minBtn.SetResourceReference(Button.StyleProperty, "WindowControlButton");
+            minBtn.Click += delegate { WindowState = WindowState.Minimized; };
 
-            stepsLayout.Controls.Add(stepsTitle, 0, 0);
-            stepsLayout.Controls.Add(stepsText, 1, 0);
-            stepsCard.Controls.Add(stepsLayout);
+            _maxBtn = new Button { Content = "\u25A1" };
+            _maxBtn.SetResourceReference(Button.StyleProperty, "WindowControlButton");
+            _maxBtn.Click += delegate { ToggleMaximize(); };
 
-            Panel statusBar = new Panel();
-            statusBar.Dock = DockStyle.Fill;
-            statusBar.BackColor = UiChrome.Background;
-            statusBar.Padding = new Padding(2, 8, 2, 0);
-            TableLayoutPanel statusLayout = new TableLayoutPanel();
-            statusLayout.Dock = DockStyle.Fill;
-            statusLayout.ColumnCount = 3;
-            statusLayout.RowCount = 1;
-            statusLayout.BackColor = UiChrome.Background;
-            statusLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            statusLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            statusLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            statusLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            Button closeBtn = new Button { Content = "\u00D7" };
+            closeBtn.SetResourceReference(Button.StyleProperty, "WindowCloseButton");
+            closeBtn.Click += delegate { Close(); };
 
-            VectorIcon statusIcon = new VectorIcon();
-            statusIcon.Kind = VectorIconKind.Info;
-            statusIcon.Tint = UiChrome.SubtleText;
-            statusIcon.BackColor = UiChrome.Background;
-            statusIcon.Size = new Size(14, 14);
-            statusIcon.Anchor = AnchorStyles.None;
-            statusIcon.Margin = new Padding(0, 0, 0, 0);
-            _statusLabel = UiChrome.Label("\u7B49\u5F85\u8F93\u5165\u6587\u672C\u6216\u9009\u62E9\u6587\u4EF6", 8.0F, UiChrome.Muted);
-            _statusLabel.AutoSize = false;
-            _statusLabel.Dock = DockStyle.Fill;
-            _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            _statusLabel.AutoEllipsis = true;
-            _statusLabel.Margin = new Padding(6, 0, 8, 0);
-            Label localHint = UiChrome.Label("\u6240\u6709\u5185\u5BB9\u4EC5\u5728\u672C\u673A\u5904\u7406", 8.0F, UiChrome.SubtleText);
-            localHint.Anchor = AnchorStyles.Right;
-            localHint.Margin = new Padding(0, 0, 2, 0);
-            statusLayout.Controls.Add(statusIcon, 0, 0);
-            statusLayout.Controls.Add(_statusLabel, 1, 0);
-            statusLayout.Controls.Add(localHint, 2, 0);
-            statusBar.Controls.Add(statusLayout);
+            rightControls.Children.Add(_hotkeyCapsule);
+            rightControls.Children.Add(_themeBtn);
+            rightControls.Children.Add(winSep);
+            rightControls.Children.Add(minBtn);
+            rightControls.Children.Add(_maxBtn);
+            rightControls.Children.Add(closeBtn);
 
-            fileFooter.Controls.Add(statusBar);
-            fileFooter.Controls.Add(stepsCard);
+            Grid.SetColumn(brandPanel, 0);
+            Grid.SetColumn(navTrack, 1);
+            Grid.SetColumn(rightControls, 2);
+            headerGrid.Children.Add(brandPanel);
+            headerGrid.Children.Add(navTrack);
+            headerGrid.Children.Add(rightControls);
+            headerBar.Child = headerGrid;
 
-            TableLayoutPanel fileGrid = new TableLayoutPanel();
-            fileGrid.Dock = DockStyle.Fill;
-            fileGrid.BackColor = UiChrome.Background;
-            fileGrid.ColumnCount = 2;
-            fileGrid.RowCount = 1;
-            fileGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64F));
-            fileGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36F));
-            fileGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            fileGrid.Margin = new Padding(0);
-            fileGrid.Padding = new Padding(0);
+            // ========== 2. MAIN WORKSPACE CANVAS ==========
+            Grid contentHost = new Grid();
+            contentHost.Margin = new Thickness(18, 16, 18, 12);
 
-            Panel fileCard = UiChrome.Card();
-            fileCard.Dock = DockStyle.Fill;
-            fileCard.Margin = new Padding(0, 0, 10, 0);
-            fileCard.Paint += UiChrome.PaintCard;
+            // --- VIEW 0: TEXT STUDIO ---
+            _textView = new Grid();
+            _textView.AllowDrop = true;
+            _textView.DragEnter += FileDragEnter;
+            _textView.DragOver += FileDragEnter;
+            _textView.DragLeave += FileDragLeave;
+            _textView.Drop += FileDragDrop;
 
-            Panel fileCardHeader = new Panel();
-            fileCardHeader.Dock = DockStyle.Top;
-            fileCardHeader.Height = 56;
-            fileCardHeader.BackColor = UiChrome.Surface;
-            Label fileCardTitle = UiChrome.Label("\u9009\u62E9\u8F93\u5165\u5185\u5BB9", 10.5F, UiChrome.Text, FontStyle.Bold);
-            fileCardTitle.AutoSize = false;
-            fileCardTitle.Dock = DockStyle.Fill;
-            fileCardTitle.TextAlign = ContentAlignment.MiddleLeft;
-            fileCardTitle.Padding = new Padding(19, 0, 0, 0);
-            fileCardHeader.Controls.Add(fileCardTitle);
+            Border textCard = new Border();
+            textCard.CornerRadius = new CornerRadius(12);
+            textCard.BorderThickness = new Thickness(1);
+            textCard.SetResourceReference(Border.BackgroundProperty, "BgSurface");
+            textCard.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
 
-            _dropSurface = new DropZone();
-            _dropSurface.Dock = DockStyle.Fill;
+            Grid textCardLayout = new Grid();
+            textCardLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(48) });
+            textCardLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            textCardLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(52) });
 
-            _dropEmpty = new Panel();
-            _dropEmpty.Size = new Size(410, 60);
-            _dropEmpty.BackColor = _dropSurface.BackColor;
+            // Top slim action strip
+            Border textTopStrip = new Border();
+            textTopStrip.BorderThickness = new Thickness(0, 0, 0, 1);
+            textTopStrip.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            textTopStrip.Padding = new Thickness(14, 0, 14, 0);
 
-            RoundedPanel uploadBox = new RoundedPanel();
-            uploadBox.Location = new Point(0, 10);
-            uploadBox.Size = new Size(40, 40);
-            uploadBox.Radius = 10;
-            uploadBox.FillColor = UiChrome.PrimarySoft;
-            VectorIcon uploadIcon = new VectorIcon();
-            uploadIcon.Kind = VectorIconKind.Upload;
-            uploadIcon.Tint = UiChrome.Primary;
-            uploadIcon.BackColor = UiChrome.PrimarySoft;
-            uploadIcon.Size = new Size(22, 22);
-            uploadIcon.Location = new Point(9, 9);
-            uploadBox.Controls.Add(uploadIcon);
+            Grid textTopGrid = new Grid();
+            textTopGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            textTopGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            Label dropTitle = UiChrome.Label("\u5C06\u6587\u672C\u6587\u4EF6\u62D6\u5230\u8FD9\u91CC", 11.0F, UiChrome.Text, FontStyle.Bold);
-            dropTitle.AutoSize = false;
-            dropTitle.Location = new Point(48, 8);
-            dropTitle.Size = new Size(240, 26);
-            dropTitle.TextAlign = ContentAlignment.MiddleCenter;
-            Label dropDescription = UiChrome.Label("\u6216\u4ECE\u60A8\u7684\u7535\u8111\u4E2D\u9009\u62E9\u4E00\u4E2A\u6587\u4EF6", 8.5F, UiChrome.Muted);
-            dropDescription.AutoSize = false;
-            dropDescription.Location = new Point(48, 34);
-            dropDescription.Size = new Size(240, 22);
-            dropDescription.TextAlign = ContentAlignment.MiddleCenter;
-            Button browseButton = UiChrome.Button("\u6D4F\u89C8\u6587\u4EF6", true);
-            browseButton.Location = new Point(300, 12);
-            browseButton.Size = new Size(104, 36);
-            browseButton.Click += BrowseForFile;
-            _dropEmpty.Controls.Add(uploadBox);
-            _dropEmpty.Controls.Add(dropTitle);
-            _dropEmpty.Controls.Add(dropDescription);
-            _dropEmpty.Controls.Add(browseButton);
+            Grid fileLeftHost = new Grid { VerticalAlignment = VerticalAlignment.Center };
+            _fileEmptyBar = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            Button importBtn = new Button();
+            importBtn.Content = "\u5BFC\u5165\u6587\u672C\u6587\u4EF6";
+            importBtn.SetResourceReference(Button.StyleProperty, "SecondaryButton");
+            importBtn.Height = 28;
+            importBtn.Click += BrowseForFile;
+            TextBlock dropHintInline = new TextBlock();
+            dropHintInline.Text = "\u6216\u5C06\u5355\u4E2A\u6587\u4EF6\u62D6\u5165\u7F16\u8F91\u533A\uFF08\u7F16\u8F91\u4E0D\u4F1A\u4FEE\u6539\u539F\u6587\u4EF6\uFF09";
+            dropHintInline.FontSize = 11.5;
+            dropHintInline.VerticalAlignment = VerticalAlignment.Center;
+            dropHintInline.Margin = new Thickness(10, 0, 0, 0);
+            dropHintInline.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+            _fileEmptyBar.Children.Add(importBtn);
+            _fileEmptyBar.Children.Add(dropHintInline);
 
-            _selectedFile = new RoundedPanel();
-            _selectedFile.Location = new Point(0, 0);
-            _selectedFile.Size = new Size(390, 76);
-            _selectedFile.Radius = 12;
-            _selectedFile.FillColor = UiChrome.Surface;
-            _selectedFile.BorderColor = UiChrome.Line;
-            _selectedFile.Visible = false;
+            _fileLoadedChip = new Border();
+            _fileLoadedChip.CornerRadius = new CornerRadius(7);
+            _fileLoadedChip.Padding = new Thickness(10, 4, 6, 4);
+            _fileLoadedChip.SetResourceReference(Border.BackgroundProperty, "BgSurfaceAlt");
+            _fileLoadedChip.HorizontalAlignment = HorizontalAlignment.Left;
+            _fileLoadedChip.Visibility = Visibility.Collapsed;
+            StackPanel chipRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _fileNameLabel = new TextBlock { FontSize = 12, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 260, TextTrimming = TextTrimming.CharacterEllipsis };
+            _fileNameLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+            _fileSizeLabel = new TextBlock { FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 10, 0) };
+            _fileSizeLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+            Button replaceBtn = new Button { Content = "\u66F4\u6362", Height = 22, Padding = new Thickness(7, 0, 7, 0), FontSize = 11 };
+            replaceBtn.SetResourceReference(Button.StyleProperty, "GhostButton");
+            replaceBtn.Click += BrowseForFile;
+            Button clearBtn = new Button { Content = "\u6E05\u9664", Height = 22, Padding = new Thickness(7, 0, 7, 0), FontSize = 11 };
+            clearBtn.SetResourceReference(Button.StyleProperty, "DangerGhostButton");
+            clearBtn.Click += delegate { ClearFile(); };
+            chipRow.Children.Add(_fileNameLabel);
+            chipRow.Children.Add(_fileSizeLabel);
+            chipRow.Children.Add(replaceBtn);
+            chipRow.Children.Add(clearBtn);
+            _fileLoadedChip.Child = chipRow;
 
-            RoundedPanel fileIconBox = new RoundedPanel();
-            fileIconBox.Location = new Point(14, 12);
-            fileIconBox.Size = new Size(40, 40);
-            fileIconBox.Radius = 10;
-            fileIconBox.FillColor = UiChrome.PrimarySoft;
-            VectorIcon fileIcon = new VectorIcon();
-            fileIcon.Kind = VectorIconKind.File;
-            fileIcon.Tint = UiChrome.Primary;
-            fileIcon.BackColor = UiChrome.PrimarySoft;
-            fileIcon.Size = new Size(22, 22);
-            fileIcon.Location = new Point(9, 9);
-            fileIconBox.Controls.Add(fileIcon);
+            fileLeftHost.Children.Add(_fileEmptyBar);
+            fileLeftHost.Children.Add(_fileLoadedChip);
 
-            _selectedFileName = UiChrome.Label(String.Empty, 9.5F, UiChrome.Text, FontStyle.Bold);
-            _selectedFileName.AutoSize = false;
-            _selectedFileName.Location = new Point(66, 16);
-            _selectedFileName.Size = new Size(250, 22);
-            _selectedFileName.AutoEllipsis = true;
-            _selectedFileSize = UiChrome.Label(String.Empty, 8.0F, UiChrome.Muted);
-            _selectedFileSize.AutoSize = false;
-            _selectedFileSize.Location = new Point(66, 41);
-            _selectedFileSize.Size = new Size(250, 18);
-            _selectedFileSize.AutoEllipsis = true;
+            StackPanel textRightStats = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _textStatsLabel = new TextBlock { Text = "0 \u5B57\u7B26 \u00B7 0 \u884C", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            _textStatsLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+            _textReadyBadge = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(9, 3, 9, 3) };
+            _textReadyBadge.SetResourceReference(Border.BackgroundProperty, "BgSurfaceAlt");
+            _textReadyBadgeText = new TextBlock { Text = "\u7B49\u5F85\u8F93\u5165", FontSize = 11, FontWeight = FontWeights.SemiBold };
+            _textReadyBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+            _textReadyBadge.Child = _textReadyBadgeText;
+            textRightStats.Children.Add(_textStatsLabel);
+            textRightStats.Children.Add(_textReadyBadge);
 
-            _selectedFileRemove = UiChrome.PlainButton("\u6E05\u9664", UiChrome.Muted);
-            _selectedFileRemove.Font = UiChrome.Font(8.0F);
-            _selectedFileRemove.Size = new Size(52, 32);
-            _selectedFileRemove.Click += delegate { ClearFile(); };
+            Grid.SetColumn(fileLeftHost, 0);
+            Grid.SetColumn(textRightStats, 1);
+            textTopGrid.Children.Add(fileLeftHost);
+            textTopGrid.Children.Add(textRightStats);
+            textTopStrip.Child = textTopGrid;
 
-            _replaceFileButton = UiChrome.Button("\u66F4\u6362\u6587\u4EF6");
-            _replaceFileButton.Size = new Size(82, 32);
-            _replaceFileButton.Click += BrowseForFile;
-
-            _selectedFile.Controls.Add(fileIconBox);
-            _selectedFile.Controls.Add(_selectedFileName);
-            _selectedFile.Controls.Add(_selectedFileSize);
-            _selectedFile.Controls.Add(_selectedFileRemove);
-            _selectedFile.Controls.Add(_replaceFileButton);
-
-            _dropSurface.Controls.Add(_dropEmpty);
-            _dropSurface.Controls.Add(_selectedFile);
-            _dropSurface.Resize += delegate { LayoutDropStates(); };
-            WireDropClick(_dropSurface);
-
-            _textEditor = new TextEditor();
-            _textInput = _textEditor.Input;
+            // Center: Full-bleed Editor
+            Grid editorHost = new Grid();
+            _textInput = new TextBox();
+            _textInput.AcceptsReturn = true;
+            _textInput.AcceptsTab = true;
+            _textInput.TextWrapping = TextWrapping.Wrap;
+            _textInput.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            _textInput.BorderThickness = new Thickness(0);
+            _textInput.Padding = new Thickness(18, 14, 18, 14);
+            _textInput.FontFamily = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
+            _textInput.FontSize = 13.5;
+            _textInput.SetResourceReference(TextBox.BackgroundProperty, "BgEditor");
+            _textInput.SetResourceReference(TextBox.ForegroundProperty, "TextPrimary");
+            _textInput.SetResourceReference(TextBox.CaretBrushProperty, "AccentBrush");
+            _textInput.AllowDrop = true;
+            _textInput.PreviewDragOver += FileDragEnter;
+            _textInput.PreviewDrop += FileDragDrop;
             _textInput.TextChanged += delegate { UpdateTextState(); };
-            _dropSurface.Controls.Add(_textEditor);
 
-            _dropHint = UiChrome.Label("\u62D6\u5165\u6587\u4EF6\uFF0C\u6216\u5728\u7F16\u8F91\u533A\u8F93\u5165\u3001\u7C98\u8D34\u6587\u672C", 8.0F, UiChrome.Muted);
-            _dropHint.BackColor = _dropSurface.BackColor;
-            _dropSurface.Controls.Add(_dropHint);
+            _dropOverlay = new Border();
+            _dropOverlay.CornerRadius = new CornerRadius(10);
+            _dropOverlay.Margin = new Thickness(12);
+            _dropOverlay.BorderThickness = new Thickness(2);
+            _dropOverlay.SetResourceReference(Border.BackgroundProperty, "OverlayBrush");
+            _dropOverlay.SetResourceReference(Border.BorderBrushProperty, "AccentBrush");
+            _dropOverlay.Visibility = Visibility.Collapsed;
+            _dropOverlay.IsHitTestVisible = false;
+            TextBlock dropOverlayText = new TextBlock();
+            dropOverlayText.Text = "\u677E\u5F00\u5373\u53EF\u5BFC\u5165\u6587\u672C\u6587\u4EF6";
+            dropOverlayText.FontSize = 16;
+            dropOverlayText.FontWeight = FontWeights.SemiBold;
+            dropOverlayText.HorizontalAlignment = HorizontalAlignment.Center;
+            dropOverlayText.VerticalAlignment = VerticalAlignment.Center;
+            dropOverlayText.SetResourceReference(TextBlock.ForegroundProperty, "AccentTextBrush");
+            _dropOverlay.Child = dropOverlayText;
 
-            Panel dropPadding = new Panel();
-            dropPadding.Dock = DockStyle.Fill;
-            dropPadding.BackColor = UiChrome.Surface;
-            dropPadding.Padding = new Padding(20, 14, 20, 20);
-            dropPadding.Controls.Add(_dropSurface);
+            _textPlaceholder = new TextBlock();
+            _textPlaceholder.Text = "\u5728\u6B64\u8F93\u5165\u6216\u7C98\u8D34\u8981\u6A21\u62DF\u952E\u5165\u7684\u6587\u672C\uFF0C\u6216\u76F4\u63A5\u62D6\u5165\u5355\u4E2A\u6587\u672C\u6587\u4EF6\u2026";
+            _textPlaceholder.FontSize = 13.5;
+            _textPlaceholder.Margin = new Thickness(20, 15, 20, 0);
+            _textPlaceholder.IsHitTestVisible = false;
+            _textPlaceholder.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
 
-            fileCard.Controls.Add(dropPadding);
-            fileCard.Controls.Add(fileCardHeader);
+            editorHost.Children.Add(_textInput);
+            editorHost.Children.Add(_textPlaceholder);
+            editorHost.Children.Add(_dropOverlay);
 
-            Panel settingsCard = UiChrome.Card();
-            settingsCard.Dock = DockStyle.Fill;
-            settingsCard.Margin = new Padding(10, 0, 0, 0);
-            settingsCard.Paint += UiChrome.PaintCard;
+            // Bottom Inline Output Control Dock
+            Border textControlDock = BuildOutputControlDock(
+                out _textModeFastBtn, out _textModePacedBtn, out _textIntervalGroup, out _textIntervalStepper,
+                delegate { SetTextIntervalMode(false); },
+                delegate { SetTextIntervalMode(true); });
 
-            Panel settingsHeader = new Panel();
-            settingsHeader.Dock = DockStyle.Top;
-            settingsHeader.Height = 56;
-            settingsHeader.BackColor = UiChrome.Surface;
-            Label settingsTitle = UiChrome.Label("\u8F93\u51FA\u8BBE\u7F6E", 10.5F, UiChrome.Text, FontStyle.Bold);
-            settingsTitle.AutoSize = false;
-            settingsTitle.Dock = DockStyle.Fill;
-            settingsTitle.TextAlign = ContentAlignment.MiddleLeft;
-            settingsTitle.Padding = new Padding(20, 0, 0, 0);
-            Label settingsCaption = UiChrome.Label("\u6309\u9700\u8C03\u6574", 8.0F, UiChrome.Muted);
-            settingsCaption.Dock = DockStyle.Right;
-            settingsCaption.TextAlign = ContentAlignment.MiddleRight;
-            settingsCaption.Padding = new Padding(0, 15, 20, 0);
-            settingsHeader.Controls.Add(settingsTitle);
-            settingsHeader.Controls.Add(settingsCaption);
+            Grid.SetRow(textTopStrip, 0);
+            Grid.SetRow(editorHost, 1);
+            Grid.SetRow(textControlDock, 2);
+            textCardLayout.Children.Add(textTopStrip);
+            textCardLayout.Children.Add(editorHost);
+            textCardLayout.Children.Add(textControlDock);
+            textCard.Child = textCardLayout;
+            _textView.Children.Add(textCard);
 
-            _settingsBody = new Panel();
-            _settingsBody.Dock = DockStyle.Fill;
-            _settingsBody.BackColor = UiChrome.Surface;
+            // --- VIEW 1: CLIPBOARD LIVE ---
+            _clipboardView = new Grid { Visibility = Visibility.Collapsed };
+            Border clipCard = new Border();
+            clipCard.CornerRadius = new CornerRadius(12);
+            clipCard.BorderThickness = new Thickness(1);
+            clipCard.SetResourceReference(Border.BackgroundProperty, "BgSurface");
+            clipCard.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
 
-            Label intervalName = UiChrome.Label("\u6309\u5B57\u7B26\u95F4\u9694\u8F93\u51FA", 9.0F, UiChrome.Text, FontStyle.Bold);
-            intervalName.Location = new Point(22, 16);
-            _intervalDescription = UiChrome.Label("\u6A21\u62DF\u9010\u5B57\u8F93\u5165\uFF0C\u9002\u5408\u9700\u8981\u7B49\u5F85\u54CD\u5E94\u7684\u5E94\u7528", 8.0F, UiChrome.Muted);
-            _intervalDescription.AutoSize = true;
-            _intervalDescription.Location = new Point(22, 40);
-            _intervalDescription.MaximumSize = new Size(200, 0);
-            _intervalToggle = new ToggleSwitch();
-            _intervalToggle.Location = new Point(200, 18);
-            _intervalControl = new RoundedPanel();
-            _intervalControl.Location = new Point(22, 88);
-            _intervalControl.Size = new Size(240, 44);
-            _intervalControl.Radius = 10;
-            _intervalControl.FillColor = UiChrome.SurfaceSoft;
-            _intervalMillisecondsInput = new NumericUpDown();
-            UiChrome.StyleNumeric(_intervalMillisecondsInput);
-            _intervalMillisecondsInput.Location = new Point(10, 10);
-            _intervalMillisecondsInput.Size = new Size(62, 25);
-            _intervalMillisecondsInput.Minimum = 1;
-            _intervalMillisecondsInput.Maximum = 1000;
-            _intervalMillisecondsInput.Value = 50;
-            _intervalMillisecondsInput.Enabled = false;
-            _intervalUnitLabel = UiChrome.Label("\u6BEB\u79D2/\u5B57\u7B26 \u00B7 1\u20131000", 7.0F, UiChrome.KeyText);
-            _intervalUnitLabel.AutoSize = false;
-            _intervalUnitLabel.Location = new Point(78, 13);
-            _intervalUnitLabel.Size = new Size(108, 20);
-            _intervalUnitLabel.TextAlign = ContentAlignment.MiddleLeft;
-            _intervalUnitLabel.BackColor = UiChrome.SurfaceSoft;
-            _intervalControl.Controls.Add(_intervalMillisecondsInput);
-            _intervalControl.Controls.Add(_intervalUnitLabel);
+            Grid clipLayout = new Grid();
+            clipLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(48) });
+            clipLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            clipLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(52) });
 
-            _settingsDivider = new Panel();
-            _settingsDivider.Location = new Point(22, 146);
-            _settingsDivider.Size = new Size(240, 1);
-            _settingsDivider.BackColor = UiChrome.Line;
+            Border clipTopStrip = new Border();
+            clipTopStrip.BorderThickness = new Thickness(0, 0, 0, 1);
+            clipTopStrip.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            clipTopStrip.Padding = new Thickness(14, 0, 14, 0);
 
-            _infoBox = new RoundedPanel();
-            _infoBox.Location = new Point(22, 162);
-            _infoBox.Size = new Size(240, 70);
-            _infoBox.Radius = 10;
-            _infoBox.FillColor = UiChrome.SurfaceSoft;
-            VectorIcon infoIcon = new VectorIcon();
-            infoIcon.Kind = VectorIconKind.Info;
-            infoIcon.Tint = UiChrome.Primary;
-            infoIcon.BackColor = UiChrome.SurfaceSoft;
-            infoIcon.Size = new Size(16, 16);
-            infoIcon.Location = new Point(14, 16);
-            _infoText = UiChrome.Label("\u5173\u95ED\u95F4\u9694\u65F6\u5C06\u5FEB\u901F\u8F93\u51FA\u5168\u6587\uFF1B\u6362\u884C\u548C\u5236\u8868\u7B26\u5206\u522B\u6A21\u62DF\u4E3A Enter \u4E0E Tab\u3002",
-                7.5F, UiChrome.Muted);
-            _infoText.AutoSize = true;
-            _infoText.Location = new Point(40, 12);
-            _infoText.MaximumSize = new Size(190, 0);
-            _infoText.BackColor = UiChrome.SurfaceSoft;
-            _infoBox.Controls.Add(infoIcon);
-            _infoBox.Controls.Add(_infoText);
+            Grid clipTopGrid = new Grid();
+            clipTopGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            clipTopGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            _intervalToggle.CheckedChanged += delegate { ApplyIntervalState(); };
-            _settingsBody.Controls.Add(intervalName);
-            _settingsBody.Controls.Add(_intervalDescription);
-            _settingsBody.Controls.Add(_intervalToggle);
-            _settingsBody.Controls.Add(_intervalControl);
-            _settingsBody.Controls.Add(_settingsDivider);
-            _settingsBody.Controls.Add(_infoBox);
-            _settingsBody.Resize += delegate { LayoutSettings(); };
+            StackPanel clipLeftInfo = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _clipBadge = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(9, 3, 9, 3) };
+            _clipBadge.SetResourceReference(Border.BackgroundProperty, "BgSurfaceAlt");
+            _clipBadgeText = new TextBlock { Text = "\u526A\u8D34\u677F\u6682\u65E0\u6587\u672C", FontSize = 11.5, FontWeight = FontWeights.SemiBold };
+            _clipBadgeText.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+            _clipBadge.Child = _clipBadgeText;
+            TextBlock clipAutoNote = new TextBlock { Text = "\u6309\u4E0B\u5FEB\u6377\u952E\u65F6\u5B9E\u65F6\u8BFB\u53D6\u6700\u65B0\u7EAF\u6587\u672C\uFF0C\u65E0\u9700\u624B\u52A8\u5237\u65B0", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+            clipAutoNote.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+            clipLeftInfo.Children.Add(_clipBadge);
+            clipLeftInfo.Children.Add(clipAutoNote);
 
-            settingsCard.Controls.Add(_settingsBody);
-            settingsCard.Controls.Add(settingsHeader);
-            fileGrid.Controls.Add(fileCard, 0, 0);
-            fileGrid.Controls.Add(settingsCard, 1, 0);
+            Button refreshClipBtn = new Button { Content = "\u5237\u65B0\u9884\u89C8", Height = 28 };
+            refreshClipBtn.SetResourceReference(Button.StyleProperty, "SecondaryButton");
+            refreshClipBtn.Click += delegate { RefreshClipboardPreview(true); };
 
-            filePage.Controls.Add(fileGrid);
-            filePage.Controls.Add(fileFooter);
-            filePage.Controls.Add(_fileHeading);
-            EnableFileDrop(filePage);
+            Grid.SetColumn(clipLeftInfo, 0);
+            Grid.SetColumn(refreshClipBtn, 1);
+            clipTopGrid.Children.Add(clipLeftInfo);
+            clipTopGrid.Children.Add(refreshClipBtn);
+            clipTopStrip.Child = clipTopGrid;
 
-            _clipboardHeading = new PageHeading("\u526A\u8D34\u677F\u8F93\u5165",
-                "\u6309\u4E0B\u5168\u5C40\u5FEB\u6377\u952E\u65F6\u5B9E\u65F6\u8BFB\u53D6\u526A\u8D34\u677F\u6700\u65B0\u6587\u672C\uFF0C\u5E76\u6A21\u62DF\u952E\u76D8\u8F93\u5165\u5230\u76EE\u6807\u7A97\u53E3\u3002");
-            _clipboardHeading.SetBadge("\u526A\u8D34\u677F\u6682\u65E0\u6587\u672C", UiChrome.NeutralSoft, UiChrome.Muted);
+            Grid clipPreviewHost = new Grid();
+            _clipPreview = new TextBox();
+            _clipPreview.IsReadOnly = true;
+            _clipPreview.TextWrapping = TextWrapping.Wrap;
+            _clipPreview.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            _clipPreview.BorderThickness = new Thickness(0);
+            _clipPreview.Padding = new Thickness(18, 14, 18, 14);
+            _clipPreview.FontFamily = new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
+            _clipPreview.FontSize = 13.5;
+            _clipPreview.SetResourceReference(TextBox.BackgroundProperty, "BgEditor");
+            _clipPreview.SetResourceReference(TextBox.ForegroundProperty, "TextPrimary");
 
-            Panel clipboardFooter = new Panel();
-            clipboardFooter.Dock = DockStyle.Bottom;
-            clipboardFooter.Height = 96;
-            clipboardFooter.BackColor = UiChrome.Background;
+            _clipEmptyOverlay = new TextBlock();
+            _clipEmptyOverlay.Text = "\u590D\u5236\u4EFB\u610F\u6587\u672C\u540E\uFF0C\u8FD9\u91CC\u5C06\u5C55\u793A\u5B9E\u65F6\u9884\u89C8";
+            _clipEmptyOverlay.FontSize = 13;
+            _clipEmptyOverlay.HorizontalAlignment = HorizontalAlignment.Center;
+            _clipEmptyOverlay.VerticalAlignment = VerticalAlignment.Center;
+            _clipEmptyOverlay.IsHitTestVisible = false;
+            _clipEmptyOverlay.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
 
-            Panel clipboardStepsCard = UiChrome.Card();
-            clipboardStepsCard.Dock = DockStyle.Top;
-            clipboardStepsCard.Height = 56;
-            clipboardStepsCard.Paint += UiChrome.PaintCard;
-            TableLayoutPanel clipboardStepsLayout = new TableLayoutPanel();
-            clipboardStepsLayout.Dock = DockStyle.Fill;
-            clipboardStepsLayout.ColumnCount = 2;
-            clipboardStepsLayout.RowCount = 1;
-            clipboardStepsLayout.Padding = new Padding(16, 0, 16, 0);
-            clipboardStepsLayout.BackColor = UiChrome.Surface;
-            clipboardStepsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            clipboardStepsLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            clipboardStepsLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            clipPreviewHost.Children.Add(_clipPreview);
+            clipPreviewHost.Children.Add(_clipEmptyOverlay);
 
-            FlowLayoutPanel clipboardStepsTitle = new FlowLayoutPanel();
-            clipboardStepsTitle.AutoSize = true;
-            clipboardStepsTitle.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            clipboardStepsTitle.WrapContents = false;
-            clipboardStepsTitle.Anchor = AnchorStyles.Left;
-            clipboardStepsTitle.BackColor = UiChrome.Surface;
-            VectorIcon clipboardStepsIcon = new VectorIcon();
-            clipboardStepsIcon.Kind = VectorIconKind.Bolt;
-            clipboardStepsIcon.Tint = UiChrome.Primary;
-            clipboardStepsIcon.BackColor = UiChrome.Surface;
-            clipboardStepsIcon.Size = new Size(14, 14);
-            clipboardStepsIcon.Margin = new Padding(0, 0, 6, 0);
-            Label clipboardStepsTitleText = UiChrome.Label("\u5F00\u59CB\u8F93\u5165", 9.0F, UiChrome.Text, FontStyle.Bold);
-            clipboardStepsTitleText.Margin = new Padding(0, 0, 0, 0);
-            clipboardStepsTitle.Controls.Add(clipboardStepsIcon);
-            clipboardStepsTitle.Controls.Add(clipboardStepsTitleText);
+            Border clipControlDock = BuildOutputControlDock(
+                out _clipModeFastBtn, out _clipModePacedBtn, out _clipIntervalGroup, out _clipIntervalStepper,
+                delegate { SetClipboardIntervalMode(false); },
+                delegate { SetClipboardIntervalMode(true); });
 
-            Label clipboardStepsText = UiChrome.Label(
-                "1  \u590D\u5236\u4EFB\u610F\u6587\u672C   \u2192   2  \u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3   \u2192   3  \u6309\u4E0B\u5168\u5C40\u5FEB\u6377\u952E",
-                8.0F, UiChrome.Muted);
-            clipboardStepsText.AutoSize = false;
-            clipboardStepsText.Dock = DockStyle.Fill;
-            clipboardStepsText.TextAlign = ContentAlignment.MiddleLeft;
-            clipboardStepsText.AutoEllipsis = true;
-            clipboardStepsText.Margin = new Padding(20, 0, 12, 0);
+            Grid.SetRow(clipTopStrip, 0);
+            Grid.SetRow(clipPreviewHost, 1);
+            Grid.SetRow(clipControlDock, 2);
+            clipLayout.Children.Add(clipTopStrip);
+            clipLayout.Children.Add(clipPreviewHost);
+            clipLayout.Children.Add(clipControlDock);
+            clipCard.Child = clipLayout;
+            _clipboardView.Children.Add(clipCard);
 
-            clipboardStepsLayout.Controls.Add(clipboardStepsTitle, 0, 0);
-            clipboardStepsLayout.Controls.Add(clipboardStepsText, 1, 0);
-            clipboardStepsCard.Controls.Add(clipboardStepsLayout);
-
-            Panel clipboardStatusBar = new Panel();
-            clipboardStatusBar.Dock = DockStyle.Fill;
-            clipboardStatusBar.BackColor = UiChrome.Background;
-            clipboardStatusBar.Padding = new Padding(2, 8, 2, 0);
-            TableLayoutPanel clipboardStatusLayout = new TableLayoutPanel();
-            clipboardStatusLayout.Dock = DockStyle.Fill;
-            clipboardStatusLayout.ColumnCount = 3;
-            clipboardStatusLayout.RowCount = 1;
-            clipboardStatusLayout.BackColor = UiChrome.Background;
-            clipboardStatusLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            clipboardStatusLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            clipboardStatusLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            clipboardStatusLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-
-            VectorIcon clipboardStatusIcon = new VectorIcon();
-            clipboardStatusIcon.Kind = VectorIconKind.Info;
-            clipboardStatusIcon.Tint = UiChrome.SubtleText;
-            clipboardStatusIcon.BackColor = UiChrome.Background;
-            clipboardStatusIcon.Size = new Size(14, 14);
-            clipboardStatusIcon.Anchor = AnchorStyles.None;
-            clipboardStatusIcon.Margin = new Padding(0, 0, 0, 0);
-            _clipboardStatusLabel = UiChrome.Label("\u526A\u8D34\u677F\u5DF2\u5C31\u7EEA\uFF0C\u8BF7\u5148\u590D\u5236\u6587\u672C\u540E\u518D\u6309\u5FEB\u6377\u952E\u3002", 8.0F, UiChrome.Muted);
-            _clipboardStatusLabel.AutoSize = false;
-            _clipboardStatusLabel.Dock = DockStyle.Fill;
-            _clipboardStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            _clipboardStatusLabel.AutoEllipsis = true;
-            _clipboardStatusLabel.Margin = new Padding(6, 0, 8, 0);
-            Label clipboardLocalHint = UiChrome.Label("\u6240\u6709\u5185\u5BB9\u4EC5\u5728\u672C\u673A\u5904\u7406", 8.0F, UiChrome.SubtleText);
-            clipboardLocalHint.Anchor = AnchorStyles.Right;
-            clipboardLocalHint.Margin = new Padding(0, 0, 2, 0);
-            clipboardStatusLayout.Controls.Add(clipboardStatusIcon, 0, 0);
-            clipboardStatusLayout.Controls.Add(_clipboardStatusLabel, 1, 0);
-            clipboardStatusLayout.Controls.Add(clipboardLocalHint, 2, 0);
-            clipboardStatusBar.Controls.Add(clipboardStatusLayout);
-
-            clipboardFooter.Controls.Add(clipboardStatusBar);
-            clipboardFooter.Controls.Add(clipboardStepsCard);
-
-            TableLayoutPanel clipboardGrid = new TableLayoutPanel();
-            clipboardGrid.Dock = DockStyle.Fill;
-            clipboardGrid.BackColor = UiChrome.Background;
-            clipboardGrid.ColumnCount = 2;
-            clipboardGrid.RowCount = 1;
-            clipboardGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64F));
-            clipboardGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36F));
-            clipboardGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
-            clipboardGrid.Margin = new Padding(0);
-            clipboardGrid.Padding = new Padding(0);
-
-            Panel clipboardCard = UiChrome.Card();
-            clipboardCard.Dock = DockStyle.Fill;
-            clipboardCard.Margin = new Padding(0, 0, 10, 0);
-            clipboardCard.Paint += UiChrome.PaintCard;
-
-            Panel clipboardCardHeader = new Panel();
-            clipboardCardHeader.Dock = DockStyle.Top;
-            clipboardCardHeader.Height = 56;
-            clipboardCardHeader.BackColor = UiChrome.Surface;
-            Label clipboardCardTitle = UiChrome.Label("\u5F53\u524D\u526A\u8D34\u677F\u6587\u672C", 10.5F, UiChrome.Text, FontStyle.Bold);
-            clipboardCardTitle.AutoSize = false;
-            clipboardCardTitle.Dock = DockStyle.Fill;
-            clipboardCardTitle.TextAlign = ContentAlignment.MiddleLeft;
-            clipboardCardTitle.Padding = new Padding(19, 0, 0, 0);
-            Button refreshClipboardButton = UiChrome.Button("\u5237\u65B0\u9884\u89C8");
-            refreshClipboardButton.Size = new Size(88, 32);
-            refreshClipboardButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            refreshClipboardButton.Click += delegate { RefreshClipboardPreview(true); };
-            clipboardCardHeader.Controls.Add(refreshClipboardButton);
-            clipboardCardHeader.Controls.Add(clipboardCardTitle);
-            clipboardCardHeader.Resize += delegate
-            {
-                refreshClipboardButton.Location = new Point(
-                    Math.Max(16, clipboardCardHeader.ClientSize.Width - refreshClipboardButton.Width - 20), 12);
-            };
-            refreshClipboardButton.Location = new Point(
-                Math.Max(16, clipboardCardHeader.ClientSize.Width - refreshClipboardButton.Width - 20), 12);
-
-            Panel clipboardBody = new Panel();
-            clipboardBody.Dock = DockStyle.Fill;
-            clipboardBody.BackColor = UiChrome.Surface;
-            clipboardBody.Padding = new Padding(20, 4, 20, 18);
-
-            _clipboardPreview = new TextEditor();
-            _clipboardPreview.Dock = DockStyle.Fill;
-            _clipboardPreview.Input.ReadOnly = true;
-            _clipboardPreview.Input.BackColor = UiChrome.Surface;
-
-            Label clipboardHint = UiChrome.Label("\u89E6\u53D1\u5FEB\u6377\u952E\u65F6\u4F1A\u81EA\u52A8\u8BFB\u53D6\u7CFB\u7EDF\u526A\u8D34\u677F\u7684\u6700\u65B0\u6587\u672C\uFF0C\u65E0\u9700\u624B\u52A8\u5237\u65B0\u3002", 8.0F, UiChrome.Muted);
-            clipboardHint.Dock = DockStyle.Bottom;
-            clipboardHint.AutoSize = false;
-            clipboardHint.Height = 26;
-            clipboardHint.TextAlign = ContentAlignment.BottomLeft;
-            clipboardHint.BackColor = UiChrome.Surface;
-
-            clipboardBody.Controls.Add(_clipboardPreview);
-            clipboardBody.Controls.Add(clipboardHint);
-
-            clipboardCard.Controls.Add(clipboardBody);
-            clipboardCard.Controls.Add(clipboardCardHeader);
-
-            Panel clipboardSettingsCard = UiChrome.Card();
-            clipboardSettingsCard.Dock = DockStyle.Fill;
-            clipboardSettingsCard.Margin = new Padding(10, 0, 0, 0);
-            clipboardSettingsCard.Paint += UiChrome.PaintCard;
-
-            Panel clipboardSettingsHeader = new Panel();
-            clipboardSettingsHeader.Dock = DockStyle.Top;
-            clipboardSettingsHeader.Height = 56;
-            clipboardSettingsHeader.BackColor = UiChrome.Surface;
-            Label clipboardSettingsTitle = UiChrome.Label("\u8F93\u51FA\u8BBE\u7F6E", 10.5F, UiChrome.Text, FontStyle.Bold);
-            clipboardSettingsTitle.AutoSize = false;
-            clipboardSettingsTitle.Dock = DockStyle.Fill;
-            clipboardSettingsTitle.TextAlign = ContentAlignment.MiddleLeft;
-            clipboardSettingsTitle.Padding = new Padding(20, 0, 0, 0);
-            Label clipboardSettingsCaption = UiChrome.Label("\u6309\u9700\u8C03\u6574", 8.0F, UiChrome.Muted);
-            clipboardSettingsCaption.Dock = DockStyle.Right;
-            clipboardSettingsCaption.TextAlign = ContentAlignment.MiddleRight;
-            clipboardSettingsCaption.Padding = new Padding(0, 15, 20, 0);
-            clipboardSettingsHeader.Controls.Add(clipboardSettingsTitle);
-            clipboardSettingsHeader.Controls.Add(clipboardSettingsCaption);
-
-            _clipboardSettingsBody = new Panel();
-            _clipboardSettingsBody.Dock = DockStyle.Fill;
-            _clipboardSettingsBody.BackColor = UiChrome.Surface;
-
-            Label clipboardIntervalName = UiChrome.Label("\u6309\u5B57\u7B26\u95F4\u9694\u8F93\u51FA", 9.0F, UiChrome.Text, FontStyle.Bold);
-            clipboardIntervalName.Location = new Point(22, 16);
-            _clipboardIntervalDescription = UiChrome.Label("\u6A21\u62DF\u9010\u5B57\u8F93\u5165\uFF0C\u9002\u5408\u9700\u8981\u7B49\u5F85\u54CD\u5E94\u7684\u5E94\u7528", 8.0F, UiChrome.Muted);
-            _clipboardIntervalDescription.AutoSize = true;
-            _clipboardIntervalDescription.Location = new Point(22, 40);
-            _clipboardIntervalDescription.MaximumSize = new Size(200, 0);
-            _clipboardIntervalToggle = new ToggleSwitch();
-            _clipboardIntervalToggle.Location = new Point(200, 18);
-            _clipboardIntervalControl = new RoundedPanel();
-            _clipboardIntervalControl.Location = new Point(22, 88);
-            _clipboardIntervalControl.Size = new Size(240, 44);
-            _clipboardIntervalControl.Radius = 10;
-            _clipboardIntervalControl.FillColor = UiChrome.SurfaceSoft;
-            _clipboardIntervalMillisecondsInput = new NumericUpDown();
-            UiChrome.StyleNumeric(_clipboardIntervalMillisecondsInput);
-            _clipboardIntervalMillisecondsInput.Location = new Point(10, 10);
-            _clipboardIntervalMillisecondsInput.Size = new Size(62, 25);
-            _clipboardIntervalMillisecondsInput.Minimum = 1;
-            _clipboardIntervalMillisecondsInput.Maximum = 1000;
-            _clipboardIntervalMillisecondsInput.Value = 50;
-            _clipboardIntervalMillisecondsInput.Enabled = false;
-            _clipboardIntervalUnitLabel = UiChrome.Label("\u6BEB\u79D2/\u5B57\u7B26 \u00B7 1\u20131000", 7.0F, UiChrome.KeyText);
-            _clipboardIntervalUnitLabel.AutoSize = false;
-            _clipboardIntervalUnitLabel.Location = new Point(78, 13);
-            _clipboardIntervalUnitLabel.Size = new Size(108, 20);
-            _clipboardIntervalUnitLabel.TextAlign = ContentAlignment.MiddleLeft;
-            _clipboardIntervalUnitLabel.BackColor = UiChrome.SurfaceSoft;
-            _clipboardIntervalControl.Controls.Add(_clipboardIntervalMillisecondsInput);
-            _clipboardIntervalControl.Controls.Add(_clipboardIntervalUnitLabel);
-
-            _clipboardSettingsDivider = new Panel();
-            _clipboardSettingsDivider.Location = new Point(22, 146);
-            _clipboardSettingsDivider.Size = new Size(240, 1);
-            _clipboardSettingsDivider.BackColor = UiChrome.Line;
-
-            _clipboardInfoBox = new RoundedPanel();
-            _clipboardInfoBox.Location = new Point(22, 162);
-            _clipboardInfoBox.Size = new Size(240, 70);
-            _clipboardInfoBox.Radius = 10;
-            _clipboardInfoBox.FillColor = UiChrome.SurfaceSoft;
-            VectorIcon clipboardInfoIcon = new VectorIcon();
-            clipboardInfoIcon.Kind = VectorIconKind.Info;
-            clipboardInfoIcon.Tint = UiChrome.Primary;
-            clipboardInfoIcon.BackColor = UiChrome.SurfaceSoft;
-            clipboardInfoIcon.Size = new Size(16, 16);
-            clipboardInfoIcon.Location = new Point(14, 16);
-            _clipboardInfoText = UiChrome.Label(
-                "\u6BCF\u6B21\u6309\u4E0B\u5FEB\u6377\u952E\u90FD\u4F1A\u5B9E\u65F6\u8BFB\u53D6\u526A\u8D34\u677F\u4E2D\u7684\u6700\u65B0\u7EAF\u6587\u672C\uFF1B\u56FE\u7247\u6216\u6587\u4EF6\u7B49\u975E\u6587\u672C\u5185\u5BB9\u4E0D\u4F1A\u88AB\u8F93\u5165\u3002\u6362\u884C\u548C\u5236\u8868\u7B26\u5206\u522B\u6A21\u62DF\u4E3A Enter \u4E0E Tab\u3002",
-                7.5F, UiChrome.Muted);
-            _clipboardInfoText.AutoSize = true;
-            _clipboardInfoText.Location = new Point(40, 12);
-            _clipboardInfoText.MaximumSize = new Size(190, 0);
-            _clipboardInfoText.BackColor = UiChrome.SurfaceSoft;
-            _clipboardInfoBox.Controls.Add(clipboardInfoIcon);
-            _clipboardInfoBox.Controls.Add(_clipboardInfoText);
-
-            _clipboardIntervalToggle.CheckedChanged += delegate { ApplyClipboardIntervalState(); };
-            _clipboardSettingsBody.Controls.Add(clipboardIntervalName);
-            _clipboardSettingsBody.Controls.Add(_clipboardIntervalDescription);
-            _clipboardSettingsBody.Controls.Add(_clipboardIntervalToggle);
-            _clipboardSettingsBody.Controls.Add(_clipboardIntervalControl);
-            _clipboardSettingsBody.Controls.Add(_clipboardSettingsDivider);
-            _clipboardSettingsBody.Controls.Add(_clipboardInfoBox);
-            _clipboardSettingsBody.Resize += delegate { LayoutClipboardSettings(); };
-
-            clipboardSettingsCard.Controls.Add(_clipboardSettingsBody);
-            clipboardSettingsCard.Controls.Add(clipboardSettingsHeader);
-            clipboardGrid.Controls.Add(clipboardCard, 0, 0);
-            clipboardGrid.Controls.Add(clipboardSettingsCard, 1, 0);
-
-            _clipboardTab.Controls.Add(clipboardGrid);
-            _clipboardTab.Controls.Add(clipboardFooter);
-            _clipboardTab.Controls.Add(_clipboardHeading);
-
-            _sourceTabs = new ModernTabControl();
-            _sourceTabs.Dock = DockStyle.Fill;
-            _sourceTabs.TabStop = false;
-            _sourceTabs.SelectedIndexChanged += delegate
-            {
-                UpdateNavigation(fileNav, manualNav, clipboardNav);
-                _sourceTabs.HideHeaders();
-                if (_sourceTabs.SelectedTab == _clipboardTab)
-                    RefreshClipboardPreview(true);
-            };
-            _sourceTabs.TabPages.Add(filePage);
-            _sourceTabs.TabPages.Add(_manualTab);
-            _sourceTabs.TabPages.Add(_clipboardTab);
-            mainHost.Controls.Add(_sourceTabs);
-            _sourceTabs.SendToBack();
-
-            workspace.Controls.Add(mainHost);
-            workspace.Controls.Add(sidebar);
-            Controls.Add(workspace);
-            Controls.Add(_shortcutBar);
-            Controls.Add(_titleBar);
-
-            UpdateNavigation(fileNav, manualNav, clipboardNav);
-            ApplyIntervalState();
-            ApplyClipboardIntervalState();
-            LayoutDropStates();
-            LayoutSettings();
-            LayoutClipboardSettings();
-            LayoutHeaderActions();
-
-            Activated += delegate
-            {
-                if (_sourceTabs.SelectedTab == _clipboardTab && !_isSending)
-                    RefreshClipboardPreview(false);
-            };
-
-            _manualPanel.StopRequested += delegate
+            // --- VIEW 2: FLOW STUDIO ---
+            _manualView = new ManualFlowView { Visibility = Visibility.Collapsed };
+            _manualView.StopRequested += delegate
             {
                 if (_manualRunning)
                 {
                     _cancelSending = true;
-                    _manualPanel.SetRunState(true, "\u6B63\u5728\u505C\u6B62\u64CD\u4F5C\u6D41\u7A0B\u2026");
+                    _manualView.SetRunState(true, "\u6B63\u5728\u505C\u6B62\u64CD\u4F5C\u6D41\u7A0B\u2026");
                 }
             };
-            FormClosing += delegate(object sender, FormClosingEventArgs e)
+            _manualView.StatusChanged += delegate(string msg)
             {
-                if (!_manualPanel.ConfirmClose())
+                _manualStatus = msg;
+                if (_activeTab == 2)
+                    SyncBottomStatusBar();
+            };
+
+            contentHost.Children.Add(_textView);
+            contentHost.Children.Add(_clipboardView);
+            contentHost.Children.Add(_manualView);
+
+            // ========== 3. ULTRA-SLIM BOTTOM STATUS BAR ==========
+            Border statusBar = new Border();
+            statusBar.BorderThickness = new Thickness(0, 1, 0, 0);
+            statusBar.SetResourceReference(Border.BackgroundProperty, "BgSurface");
+            statusBar.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            statusBar.Padding = new Thickness(16, 0, 16, 0);
+
+            Grid statusGrid = new Grid();
+            statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            statusGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            StackPanel leftStatus = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _bottomStatusDot = new Ellipse { Width = 6, Height = 6, Margin = new Thickness(0, 0, 8, 0) };
+            _bottomStatusDot.SetResourceReference(Shape.FillProperty, "AccentBrush");
+            _bottomStatusText = new TextBlock { FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis };
+            _bottomStatusText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+            leftStatus.Children.Add(_bottomStatusDot);
+            leftStatus.Children.Add(_bottomStatusText);
+
+            _bottomHotkeyHint = new TextBlock { FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+            _bottomHotkeyHint.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+            UpdateBottomHotkeyHint();
+
+            Grid.SetColumn(leftStatus, 0);
+            Grid.SetColumn(_bottomHotkeyHint, 1);
+            statusGrid.Children.Add(leftStatus);
+            statusGrid.Children.Add(_bottomHotkeyHint);
+            statusBar.Child = statusGrid;
+
+            Grid.SetRow(headerBar, 0);
+            Grid.SetRow(contentHost, 1);
+            Grid.SetRow(statusBar, 2);
+            rootGrid.Children.Add(headerBar);
+            rootGrid.Children.Add(contentHost);
+            rootGrid.Children.Add(statusBar);
+
+            _windowFrame.Child = rootGrid;
+            Content = _windowFrame;
+
+            SetTextIntervalMode(false);
+            SetClipboardIntervalMode(false);
+            SwitchTab(0);
+
+            SourceInitialized += OnSourceInitialized;
+            StateChanged += OnWindowStateChanged;
+            Activated += delegate
+            {
+                if (_activeTab == 1 && !_isSending)
+                    RefreshClipboardPreview(false);
+            };
+            Deactivated += delegate
+            {
+                _textIntervalStepper.Commit();
+                _clipIntervalStepper.Commit();
+                _manualView.CommitPendingEdits();
+            };
+            Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
+            {
+                if (!_manualView.ConfirmClose())
                 {
                     e.Cancel = true;
                     return;
                 }
                 _cancelSending = true;
+                UnregisterCurrentShortcut();
+                if (_hwndSource != null)
+                {
+                    _hwndSource.RemoveHook(WndProcHook);
+                    _hwndSource = null;
+                }
             };
         }
 
-        public static void Run()
+        private Button CreateNavPill(string label, int tabIndex)
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            UiChrome.LoadTheme();
-            KeyboardForm form = new KeyboardForm();
-            form.Shown += delegate { form.InitializeRuntime(); };
-            Application.Run(form);
+            Button btn = new Button();
+            btn.Content = label;
+            btn.Height = 28;
+            btn.Padding = new Thickness(14, 0, 14, 0);
+            btn.FontSize = 12.5;
+            btn.SetResourceReference(Button.StyleProperty, "GhostButton");
+            btn.Click += delegate { SwitchTab(tabIndex); };
+            return btn;
         }
 
-        private void UpdateThemeButton()
+        private static Border BuildOutputControlDock(
+            out Button fastBtn, out Button pacedBtn, out StackPanel intervalGroup, out NumericStepper stepper,
+            RoutedEventHandler onFast, RoutedEventHandler onPaced)
         {
-            if (_themeToggleButton != null)
-                _themeToggleButton.Text = UiChrome.IsDark ? "\u2600  \u6D45\u8272" : "\u263E  \u6DF1\u8272";
+            Border dock = new Border();
+            dock.BorderThickness = new Thickness(0, 1, 0, 0);
+            dock.SetResourceReference(Border.BorderBrushProperty, "BorderSubtle");
+            dock.Padding = new Thickness(14, 0, 14, 0);
+
+            Grid grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            Border segTrack = new Border();
+            segTrack.CornerRadius = new CornerRadius(8);
+            segTrack.Padding = new Thickness(3);
+            segTrack.VerticalAlignment = VerticalAlignment.Center;
+            segTrack.SetResourceReference(Border.BackgroundProperty, "BgSurfaceAlt");
+            StackPanel segRow = new StackPanel { Orientation = Orientation.Horizontal };
+            fastBtn = new Button { Content = "\u6781\u901F\u76F4\u51FA", Height = 26, Padding = new Thickness(11, 0, 11, 0), FontSize = 12 };
+            fastBtn.Click += onFast;
+            pacedBtn = new Button { Content = "\u9010\u5B57\u6A21\u62DF", Height = 26, Padding = new Thickness(11, 0, 11, 0), FontSize = 12 };
+            pacedBtn.Click += onPaced;
+            segRow.Children.Add(fastBtn);
+            segRow.Children.Add(pacedBtn);
+            segTrack.Child = segRow;
+
+            intervalGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
+            NumericStepper localStepper = new NumericStepper();
+            localStepper.Minimum = 1;
+            localStepper.Maximum = 1000;
+            localStepper.Increment = 5;
+            localStepper.Value = 50;
+            localStepper.Width = 114;
+            stepper = localStepper;
+
+            TextBlock unitLabel = new TextBlock { Text = "ms/\u5B57", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 12, 0) };
+            unitLabel.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondary");
+
+            intervalGroup.Children.Add(localStepper);
+            intervalGroup.Children.Add(unitLabel);
+
+            int[] presets = new int[] { 15, 50, 120 };
+            for (int i = 0; i < presets.Length; i++)
+            {
+                int val = presets[i];
+                Button chip = new Button { Content = val + "ms", Margin = new Thickness(0, 0, 5, 0) };
+                chip.SetResourceReference(Button.StyleProperty, "PresetChipButton");
+                chip.Click += delegate { localStepper.Value = val; };
+                intervalGroup.Children.Add(chip);
+            }
+
+            TextBlock tip = new TextBlock { Text = "\u6362\u884C \u2192 Enter  \u00B7  \u5236\u8868\u7B26 \u2192 Tab", FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+            tip.SetResourceReference(TextBlock.ForegroundProperty, "TextMuted");
+
+            Grid.SetColumn(segTrack, 0);
+            Grid.SetColumn(intervalGroup, 1);
+            Grid.SetColumn(tip, 2);
+            grid.Children.Add(segTrack);
+            grid.Children.Add(intervalGroup);
+            grid.Children.Add(tip);
+            dock.Child = grid;
+            return dock;
+        }
+
+        private void SwitchTab(int index)
+        {
+            _activeTab = index;
+            _textView.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
+            _clipboardView.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
+            _manualView.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
+
+            StyleNavPill(_navTextBtn, index == 0);
+            StyleNavPill(_navClipboardBtn, index == 1);
+            StyleNavPill(_navManualBtn, index == 2);
+
+            if (index == 1)
+                RefreshClipboardPreview(true);
+            SyncBottomStatusBar();
+        }
+
+        private static void StyleNavPill(Button btn, bool active)
+        {
+            btn.SetResourceReference(Button.StyleProperty, active ? "SecondaryButton" : "GhostButton");
+            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Medium;
+            if (active)
+                btn.SetResourceReference(Button.ForegroundProperty, "AccentTextBrush");
+            else
+                btn.SetResourceReference(Button.ForegroundProperty, "TextSecondary");
+        }
+
+        private void SetTextIntervalMode(bool paced)
+        {
+            _textIntervalEnabled = paced;
+            StyleModeToggle(_textModeFastBtn, !paced);
+            StyleModeToggle(_textModePacedBtn, paced);
+            _textIntervalGroup.IsEnabled = paced;
+            _textIntervalGroup.Opacity = paced ? 1.0 : 0.42;
+        }
+
+        private void SetClipboardIntervalMode(bool paced)
+        {
+            _clipIntervalEnabled = paced;
+            StyleModeToggle(_clipModeFastBtn, !paced);
+            StyleModeToggle(_clipModePacedBtn, paced);
+            _clipIntervalGroup.IsEnabled = paced;
+            _clipIntervalGroup.Opacity = paced ? 1.0 : 0.42;
+        }
+
+        private static void StyleModeToggle(Button btn, bool active)
+        {
+            btn.SetResourceReference(Button.StyleProperty, active ? "SecondaryButton" : "GhostButton");
+            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Medium;
+            if (active)
+                btn.SetResourceReference(Button.ForegroundProperty, "AccentTextBrush");
+            else
+                btn.SetResourceReference(Button.ForegroundProperty, "TextSecondary");
+        }
+
+        private void RenderHeaderHotkeyCaps()
+        {
+            _hotkeyCapsPanel.Children.Clear();
+            List<string> parts = ThemeManager.SplitHotkeyDisplay(_shortcut.DisplayText());
+            for (int i = 0; i < parts.Count; i++)
+            {
+                Border cap = new Border();
+                cap.CornerRadius = new CornerRadius(4);
+                cap.BorderThickness = new Thickness(1);
+                cap.Padding = new Thickness(5, 1, 5, 1);
+                cap.Margin = new Thickness(i == 0 ? 0 : 4, 0, 0, 0);
+                cap.SetResourceReference(Border.BackgroundProperty, "BgKeycap");
+                cap.SetResourceReference(Border.BorderBrushProperty, "BgKeycapBorder");
+
+                TextBlock txt = new TextBlock();
+                txt.Text = parts[i];
+                txt.FontFamily = new FontFamily("Cascadia Mono, Consolas, Segoe UI");
+                txt.FontSize = 11;
+                txt.FontWeight = FontWeights.SemiBold;
+                txt.SetResourceReference(TextBlock.ForegroundProperty, "TextPrimary");
+                cap.Child = txt;
+                _hotkeyCapsPanel.Children.Add(cap);
+            }
+        }
+
+        private void UpdateBottomHotkeyHint()
+        {
+            _bottomHotkeyHint.Text = "\u672C\u5730\u8FD0\u884C \u00B7 \u5207\u81F3\u76EE\u6807\u7A97\u53E3\u540E\u6309 " + _shortcut.DisplayText() + " \u89E6\u53D1";
+        }
+
+        private void UpdateThemeIcon()
+        {
+            System.Windows.Shapes.Path icon = new System.Windows.Shapes.Path();
+            icon.Width = 15;
+            icon.Height = 15;
+            icon.Stretch = Stretch.Uniform;
+            icon.SetResourceReference(System.Windows.Shapes.Path.StrokeProperty, "TextSecondary");
+            icon.StrokeThickness = 1.6;
+            icon.StrokeStartLineCap = PenLineCap.Round;
+            icon.StrokeEndLineCap = PenLineCap.Round;
+            if (ThemeManager.IsDark)
+            {
+                // Crisp geometric Sun icon
+                icon.Data = Geometry.Parse("M 12 7 A 5 5 0 1 0 12 17 A 5 5 0 1 0 12 7 M 12 2 V 4 M 12 20 V 22 M 4.93 4.93 L 6.34 6.34 M 17.66 17.66 L 19.07 19.07 M 2 12 H 4 M 20 12 H 22 M 4.93 19.07 L 6.34 17.66 M 17.66 6.34 L 19.07 4.93");
+            }
+            else
+            {
+                // Crisp geometric Crescent Moon icon
+                icon.Data = Geometry.Parse("M 21 12.79 A 9 9 0 1 1 11.21 3 A 7 7 0 0 0 21 12.79 Z");
+            }
+            _themeBtn.Content = icon;
         }
 
         private void ToggleTheme(bool persist)
         {
-            Color[] previous = UiChrome.SnapshotColors();
-            bool nextDark = !UiChrome.IsDark;
-            UiChrome.SetTheme(nextDark);
+            bool nextDark = !ThemeManager.IsDark;
+            ThemeManager.SetTheme(nextDark);
             if (persist)
             {
-                try
-                {
-                    UiChrome.SaveTheme(nextDark);
-                }
-                catch
-                {
-                    // Ignore theme preference write failures; the current session still switches cleanly.
-                }
+                try { ThemeManager.SaveTheme(nextDark); }
+                catch { }
             }
-            SuspendLayout();
-            try
+            ThemeManager.RefreshWindowColors(this);
+            UpdateThemeIcon();
+        }
+
+        private void ToggleMaximize()
+        {
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+        }
+
+        private void OnWindowStateChanged(object sender, EventArgs e)
+        {
+            if (WindowState == WindowState.Maximized)
             {
-                UiChrome.ApplyThemeTree(this, previous);
-                _manualPanel.RefreshNodeColors();
-                ApplyIntervalState();
-                ApplyClipboardIntervalState();
-                UpdateThemeButton();
-                SetReadyState(_hotkeyRegistered);
+                _windowFrame.Padding = new Thickness(0);
+                _windowFrame.BorderThickness = new Thickness(0);
+                _maxBtn.Content = "\u2750";
             }
-            finally
+            else
             {
-                ResumeLayout(true);
-                Invalidate(true);
+                _windowFrame.Padding = new Thickness(0);
+                _windowFrame.BorderThickness = new Thickness(1);
+                _maxBtn.Content = "\u25A1";
             }
         }
 
-        internal void RunThemeToggleSelfTest()
+        private void OnSourceInitialized(object sender, EventArgs e)
         {
-            bool originalDark = UiChrome.IsDark;
-            string tempThemePath = Path.Combine(Path.GetTempPath(),
-                "SimulateKeyboardInput-theme-" + Guid.NewGuid().ToString("N") + ".conf");
-            try
-            {
-                UiChrome.SaveThemeTo(tempThemePath, true);
-                if (!UiChrome.LoadThemeFrom(tempThemePath))
-                    throw new InvalidOperationException("Dark theme preference did not round-trip.");
-                UiChrome.SaveThemeTo(tempThemePath, false);
-                if (UiChrome.LoadThemeFrom(tempThemePath))
-                    throw new InvalidOperationException("Light theme preference did not round-trip.");
+            ThemeManager.EnableWin11RoundedCorners(this);
+            IntPtr handle = new WindowInteropHelper(this).Handle;
+            _hwndSource = HwndSource.FromHwnd(handle);
+            if (_hwndSource != null)
+                _hwndSource.AddHook(WndProcHook);
 
-                if (UiChrome.IsDark != originalDark)
-                    ToggleTheme(false);
-                Color beforeBg = BackColor;
-                ToggleTheme(false);
-                if (UiChrome.IsDark == originalDark || BackColor.ToArgb() == beforeBg.ToArgb())
-                    throw new InvalidOperationException("Toggling theme did not update form surface colors.");
-                ToggleTheme(false);
-                if (UiChrome.IsDark != originalDark || BackColor.ToArgb() != beforeBg.ToArgb())
-                    throw new InvalidOperationException("Toggling theme twice did not restore original colors.");
-            }
-            finally
-            {
-                if (UiChrome.IsDark != originalDark)
-                    ToggleTheme(false);
-                if (File.Exists(tempThemePath))
-                    File.Delete(tempThemePath);
-            }
-        }
-
-        private void UpdateNavigation(NavButton fileNav, NavButton manualNav, NavButton clipboardNav)
-        {
-            bool manual = _sourceTabs.SelectedTab == _manualTab;
-            bool clipboard = _sourceTabs.SelectedTab == _clipboardTab;
-            manualNav.Active = manual;
-            clipboardNav.Active = clipboard;
-            fileNav.Active = !manual && !clipboard;
-            _breadcrumbCurrent.Text = manual ? "\u624B\u52A8\u64CD\u4F5C\u79EF\u6728" :
-                (clipboard ? "\u526A\u8D34\u677F\u8F93\u5165" : "\u6587\u672C\u6587\u4EF6\u8F93\u5165");
-            LayoutHeaderActions();
-        }
-
-        internal void RunSharedChromeSelfTest()
-        {
-            PerformLayout();
-            _shortcutBar.PerformLayout();
-            if (Controls.Count != 3 || _titleBar.Parent != this || _shortcutBar.Parent != this ||
-                _shortcutBar.Dock != DockStyle.Top || _sourceTabs.Dock != DockStyle.Fill ||
-                _headerActions.Parent != _shortcutBar ||
-                _hotkeyDisplay.Parent != _headerActions ||
-                _changeShortcutButton.Parent != _headerActions ||
-                _sourceTabs.TabPages.Count != 3 ||
-                _changeShortcutButton.Text != "\u4FEE\u6539" ||
-                _hotkeyDisplay.DisplayText != _shortcut.DisplayText() ||
-                _shortcutBar.Top != _titleBar.Bottom || _sourceTabs.Height <= 0)
-                throw new InvalidOperationException(
-                    "The shared shortcut header and sidebar navigation are not connected to all source pages.");
-        }
-
-        internal void RunStatusRoutingSelfTest()
-        {
-            ModernTabPage originalTab = _sourceTabs.SelectedTab;
-            string originalFileStatus = _statusLabel.Text;
-            string originalManualStatus = _manualPanel.GetStatusTextForSelfTest();
-            string originalClipboardStatus = _clipboardStatusLabel.Text;
-            try
-            {
-                const string manualMessage = "manual status routing test";
-                _sourceTabs.SelectedTab = _manualTab;
-                SetStatus(manualMessage);
-                if (_statusLabel.Text != originalFileStatus ||
-                    _clipboardStatusLabel.Text != originalClipboardStatus ||
-                    _manualPanel.GetStatusTextForSelfTest() != manualMessage)
-                    throw new InvalidOperationException("Manual-page status was not isolated from inactive pages.");
-
-                const string clipboardMessage = "clipboard status routing test";
-                _sourceTabs.SelectedTab = _clipboardTab;
-                SetStatus(clipboardMessage);
-                if (_statusLabel.Text != originalFileStatus ||
-                    _manualPanel.GetStatusTextForSelfTest() != manualMessage ||
-                    _clipboardStatusLabel.Text != clipboardMessage)
-                    throw new InvalidOperationException("Clipboard-page status was not isolated from inactive pages.");
-
-                const string fileMessage = "file status routing test";
-                _sourceTabs.SelectedTab = _sourceTabs.TabPages[0];
-                SetStatus(fileMessage);
-                if (_statusLabel.Text != fileMessage ||
-                    _manualPanel.GetStatusTextForSelfTest() != manualMessage ||
-                    _clipboardStatusLabel.Text != clipboardMessage)
-                    throw new InvalidOperationException("File-page status leaked into inactive pages.");
-            }
-            finally
-            {
-                _statusLabel.Text = originalFileStatus;
-                _manualPanel.SetStatusText(originalManualStatus);
-                _clipboardStatusLabel.Text = originalClipboardStatus;
-                _sourceTabs.SelectedTab = originalTab;
-            }
-        }
-
-        private void InitializeRuntime()
-        {
-            if (_sourceTabs.TabPages.Count > 0)
-                _sourceTabs.SelectedIndex = 0;
             if (RegisterShortcut(_shortcut))
             {
                 SetReadyState(true);
@@ -4883,482 +4487,51 @@ namespace SimulateKeyboardInput
             else
             {
                 SetReadyState(false);
-                SetStatus("\u5FEB\u6377\u952E\u6CE8\u518C\u5931\u8D25\uFF08Windows \u9519\u8BEF\u7801: " + Marshal.GetLastWin32Error() + "\uFF09\uFF0C\u53EF\u80FD\u5DF2\u88AB\u5360\u7528\u3002");
-                _manualPanel.SetRunState(false, "\u5168\u5C40\u5FEB\u6377\u952E\u6CE8\u518C\u5931\u8D25\uFF0C\u8BF7\u4FEE\u6539\u5FEB\u6377\u952E\u540E\u91CD\u8BD5\u3002");
-                _clipboardStatusLabel.Text = "\u5168\u5C40\u5FEB\u6377\u952E\u6CE8\u518C\u5931\u8D25\uFF0C\u8BF7\u4FEE\u6539\u5FEB\u6377\u952E\u540E\u91CD\u8BD5\u3002";
+                SetFileStatus("\u5FEB\u6377\u952E\u6CE8\u518C\u5931\u8D25\uFF08Windows \u9519\u8BEF\u7801: " + Marshal.GetLastWin32Error() + "\uFF09\uFF0C\u53EF\u80FD\u5DF2\u88AB\u5360\u7528\u3002");
+                _manualView.SetRunState(false, "\u5168\u5C40\u5FEB\u6377\u952E\u6CE8\u518C\u5931\u8D25\uFF0C\u8BF7\u70B9\u51FB\u53F3\u4E0A\u89D2\u5FEB\u6377\u952E\u80F6\u56CA\u66F4\u6362\u3002");
+                SetClipboardStatus("\u5168\u5C40\u5FEB\u6377\u952E\u6CE8\u518C\u5931\u8D25\uFF0C\u8BF7\u70B9\u51FB\u53F3\u4E0A\u89D2\u5FEB\u6377\u952E\u80F6\u56CA\u66F4\u6362\u3002");
             }
-            _sourceTabs.HideHeaders();
         }
 
-        private void SetReadyState(bool ready)
+        private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            _readyLabel.Text = ready ? "\u25CF  \u5FEB\u6377\u952E\u5DF2\u5C31\u7EEA" : "\u25CF  \u5FEB\u6377\u952E\u4E0D\u53EF\u7528";
-            _readyLabel.ForeColor = ready ? UiChrome.Success : UiChrome.Danger;
-            LayoutHeaderActions();
-        }
-
-        private void ShowShortcut()
-        {
-            string text = _shortcut.DisplayText();
-            _hotkeyDisplay.SetDisplay(text);
-            LayoutHeaderActions();
-        }
-
-        private void LayoutHeaderActions()
-        {
-            _headerActions.Location = new Point(
-                Math.Max(24, _shortcutBar.ClientSize.Width - _headerActions.Width - 24), 16);
-        }
-
-        private static Button CreateWindowButton(string text, string accessibleName, bool close)
-        {
-            ModernButton button = new ModernButton(text,
-                close ? ModernButtonVariant.WindowClose : ModernButtonVariant.WindowControl, 0);
-            button.Dock = DockStyle.Right;
-            button.Width = 45;
-            button.Font = UiChrome.Font(11.5F);
-            button.AccessibleName = accessibleName;
-            button.TabStop = true;
-            return button;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            if (WindowState == FormWindowState.Normal)
+            if (msg == WmGetMinMaxInfo)
             {
-                using (Pen border = new Pen(UiChrome.Line))
-                    e.Graphics.DrawRectangle(border, 0, 0, Math.Max(0, ClientSize.Width - 1), Math.Max(0, ClientSize.Height - 1));
+                HandleGetMinMaxInfo(hwnd, lParam);
+                handled = true;
+                return IntPtr.Zero;
             }
-        }
-
-        private void ToggleMaximize()
-        {
-            if (WindowState == FormWindowState.Maximized)
-                WindowState = FormWindowState.Normal;
-            else
-            {
-                MaximizedBounds = Screen.FromControl(this).WorkingArea;
-                WindowState = FormWindowState.Maximized;
-            }
-        }
-
-        private void TitleBarMouseDown(object sender, MouseEventArgs e)
-        {
-            if (e.Button == MouseButtons.Left && e.Clicks == 1)
-            {
-                ReleaseCapture();
-                SendMessage(Handle, 0x00A1, new IntPtr(2), IntPtr.Zero);
-            }
-        }
-
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            Padding = WindowState == FormWindowState.Maximized ? Padding.Empty : new Padding(5);
-            if (_maximizeButton != null)
-            {
-                _maximizeButton.Text = WindowState == FormWindowState.Maximized ? "\u2750" : "\u25A1";
-                _maximizeButton.AccessibleName = WindowState == FormWindowState.Maximized ? "\u8FD8\u539F" : "\u6700\u5927\u5316";
-            }
-        }
-
-        protected override void OnHandleDestroyed(EventArgs e)
-        {
-            UnregisterCurrentShortcut();
-            base.OnHandleDestroyed(e);
-        }
-
-        protected override void WndProc(ref Message message)
-        {
-            if (message.Msg == 0x0084 && WindowState == FormWindowState.Normal)
-            {
-                Point point = PointToClient(new Point(unchecked((short)(long)message.LParam),
-                    unchecked((short)((long)message.LParam >> 16))));
-                bool left = point.X < 5, right = point.X >= ClientSize.Width - 5;
-                bool top = point.Y < 5, bottom = point.Y >= ClientSize.Height - 5;
-                int hit = top ? (left ? 13 : right ? 14 : 12) :
-                    bottom ? (left ? 16 : right ? 17 : 15) : left ? 10 : right ? 11 : 0;
-                if (hit != 0)
-                {
-                    message.Result = new IntPtr(hit);
-                    return;
-                }
-            }
-            if (message.Msg == WmHotkey && message.WParam.ToInt32() == HotkeyId)
+            if (msg == WmHotkey && wParam.ToInt32() == HotkeyId)
             {
                 HandleHotkey();
+                handled = true;
+            }
+            return IntPtr.Zero;
+        }
+
+        private static void HandleGetMinMaxInfo(IntPtr hwnd, IntPtr lParam)
+        {
+            IntPtr monitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+            if (monitor == IntPtr.Zero)
                 return;
-            }
-            base.WndProc(ref message);
-        }
-
-        private void BrowseForFile(object sender, EventArgs e)
-        {
-            using (OpenFileDialog dialog = new OpenFileDialog())
-            {
-                dialog.Title = "\u9009\u62E9\u8981\u8F93\u5165\u7684\u6587\u672C\u6587\u4EF6";
-                dialog.Filter = "\u6587\u672C\u6587\u4EF6 (*.txt;*.text;*.md;*.csv;*.log)|*.txt;*.text;*.md;*.csv;*.log|\u6240\u6709\u6587\u4EF6 (*.*)|*.*";
-                dialog.Multiselect = false;
-                dialog.CheckFileExists = true;
-                if (dialog.ShowDialog(this) == DialogResult.OK)
-                    SelectFile(dialog.FileName);
-            }
-        }
-
-        private void SelectFile(string path)
-        {
-            string text;
-            try
-            {
-                text = KeyboardInput.ReadText(path);
-            }
-            catch (Exception ex)
-            {
-                SetStatus("\u8BFB\u53D6\u5931\u8D25\uFF1A" + ex.Message);
+            MonitorInfo info = new MonitorInfo();
+            info.Size = Marshal.SizeOf(typeof(MonitorInfo));
+            if (!GetMonitorInfo(monitor, ref info))
                 return;
-            }
-            _selectedPath = path;
-            _textInput.Text = text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
-            _dropEmpty.Visible = false;
-            _selectedFile.Visible = true;
-            _selectedFileName.Text = Path.GetFileName(path);
-            long length = 0;
-            try
-            {
-                length = new FileInfo(path).Length;
-            }
-            catch
-            {
-                // A file that disappears between selection and display still leaves a usable name.
-            }
-            _selectedFileSize.Text = FormatFileSize(length);
-            UpdateTextState();
-            if (_hotkeyRegistered && text.Length > 0)
-                SetStatus("\u6587\u4EF6\u5DF2\u9009\u4E2D\uFF1B\u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3\u540E\u6309 " + _shortcut.DisplayText() + "\u3002");
-            else if (!_hotkeyRegistered)
-                SetStatus("\u6587\u4EF6\u5DF2\u9009\u4E2D\uFF0C\u4F46\u5168\u5C40\u5FEB\u6377\u952E\u4E0D\u53EF\u7528\u3002");
-            LayoutDropStates();
-        }
-
-        private void ClearFile()
-        {
-            _selectedPath = null;
-            _textInput.Clear();
-            _selectedFileName.Text = String.Empty;
-            _selectedFileSize.Text = String.Empty;
-            _dropEmpty.Visible = true;
-            _selectedFile.Visible = false;
-            UpdateTextState();
-        }
-
-        private void UpdateTextState()
-        {
-            bool hasText = _textInput.TextLength > 0;
-            _fileHeading.SetBadge(hasText ? "\u2713  \u5185\u5BB9\u5DF2\u5C31\u7EEA" : "\u7B49\u5F85\u8F93\u5165\u5185\u5BB9",
-                hasText ? UiChrome.SuccessSoft : UiChrome.NeutralSoft, hasText ? UiChrome.Success : UiChrome.Muted);
-            SetStatus(hasText ? "\u5185\u5BB9\u5DF2\u51C6\u5907\uFF1B\u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3\u540E\u6309\u5FEB\u6377\u952E\u3002" :
-                "\u7B49\u5F85\u8F93\u5165\u6587\u672C\u6216\u9009\u62E9\u6587\u4EF6");
-        }
-
-        private static string FormatFileSize(long bytes)
-        {
-            if (bytes < 1024)
-                return bytes.ToString(CultureInfo.CurrentCulture) + " B";
-            if (bytes < 1024 * 1024)
-                return (bytes / 1024.0).ToString("0.0", CultureInfo.CurrentCulture) + " KB";
-            return (bytes / (1024.0 * 1024.0)).ToString("0.0", CultureInfo.CurrentCulture) + " MB";
-        }
-
-        private void LayoutDropStates()
-        {
-            int width = _dropSurface.ClientSize.Width;
-            int height = _dropSurface.ClientSize.Height;
-            _dropEmpty.Location = new Point(
-                Math.Max(0, (width - _dropEmpty.Width) / 2),
-                8);
-            int chipWidth = Math.Max(0, width - 24);
-            _selectedFile.Size = new Size(chipWidth, 64);
-            _selectedFile.Location = new Point(12, 10);
-            int removeX = chipWidth - 60;
-            _selectedFileRemove.Location = new Point(removeX, 16);
-            _replaceFileButton.Location = new Point(removeX - 88, 16);
-            _selectedFileName.Width = Math.Max(30, removeX - 88 - 66 - 10);
-            _selectedFileSize.Width = _selectedFileName.Width;
-            if (_textEditor != null)
-                _textEditor.Bounds = new Rectangle(12, 84, Math.Max(0, width - 24), Math.Max(0, height - 118));
-            if (_dropHint != null)
-                _dropHint.Location = new Point(16, Math.Max(84, height - 26));
-        }
-
-        private void ApplyIntervalState()
-        {
-            bool enabled = _intervalToggle.Checked;
-            _intervalMillisecondsInput.Enabled = enabled;
-            Color fill = enabled ? UiChrome.SurfaceSoft : UiChrome.DisabledBack;
-            _intervalControl.FillColor = fill;
-            _intervalUnitLabel.BackColor = fill;
-            _intervalUnitLabel.ForeColor = enabled ? UiChrome.KeyText : UiChrome.DisabledFore;
-        }
-
-        private void ApplyClipboardIntervalState()
-        {
-            bool enabled = _clipboardIntervalToggle.Checked;
-            _clipboardIntervalMillisecondsInput.Enabled = enabled;
-            Color fill = enabled ? UiChrome.SurfaceSoft : UiChrome.DisabledBack;
-            _clipboardIntervalControl.FillColor = fill;
-            _clipboardIntervalUnitLabel.BackColor = fill;
-            _clipboardIntervalUnitLabel.ForeColor = enabled ? UiChrome.KeyText : UiChrome.DisabledFore;
-        }
-
-        private void LayoutClipboardSettings()
-        {
-            int usable = Math.Max(200, _clipboardSettingsBody.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
-            int inner = Math.Max(160, usable - 44);
-            int switchX = Math.Max(22, usable - 22 - _clipboardIntervalToggle.Width);
-            _clipboardIntervalToggle.Location = new Point(switchX, 18);
-            _clipboardIntervalDescription.MaximumSize = new Size(Math.Max(100, switchX - 22 - 14), 0);
-            _clipboardIntervalControl.Width = inner;
-            _clipboardIntervalControl.Location = new Point(22, _clipboardIntervalDescription.Bottom + 14);
-            _clipboardIntervalUnitLabel.Width = Math.Max(80, inner - 88);
-
-            _clipboardInfoText.MaximumSize = new Size(Math.Max(80, inner - 54), 0);
-            int infoHeight = Math.Max(52, _clipboardInfoText.Height + 24);
-            int dividerTop = _clipboardIntervalControl.Bottom + 12;
-            int infoTop = dividerTop + 10;
-            int naturalBottom = infoTop + infoHeight + 10;
-            int spare = _clipboardSettingsBody.ClientSize.Height - naturalBottom;
-            bool showInfo = _clipboardSettingsBody.ClientSize.Height >= naturalBottom;
-            _clipboardSettingsDivider.Visible = showInfo;
-            _clipboardInfoBox.Visible = showInfo;
-            if (showInfo)
-            {
-                if (spare > 0)
-                {
-                    dividerTop += spare;
-                    infoTop = dividerTop + 10;
-                }
-                _clipboardSettingsDivider.Location = new Point(22, dividerTop);
-                _clipboardSettingsDivider.Width = inner;
-                _clipboardInfoBox.Location = new Point(22, infoTop);
-                _clipboardInfoBox.Width = inner;
-                _clipboardInfoBox.Height = infoHeight;
-            }
-            else
-            {
-                _clipboardSettingsDivider.Bounds = new Rectangle(0, 0, 0, 0);
-                _clipboardInfoBox.Bounds = new Rectangle(0, 0, 0, 0);
-            }
-        }
-
-        private void UpdateClipboardPreviewDisplay(string text)
-        {
-            string normalized = String.IsNullOrEmpty(text)
-                ? String.Empty
-                : text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
-            if (_clipboardPreview.Input.Text != normalized)
-                _clipboardPreview.Input.Text = normalized;
-            bool hasText = normalized.Length > 0;
-            _clipboardHeading.SetBadge(
-                hasText ? "\u2713  \u5DF2\u68C0\u6D4B\u5230\u6587\u672C" : "\u526A\u8D34\u677F\u6682\u65E0\u6587\u672C",
-                hasText ? UiChrome.SuccessSoft : UiChrome.NeutralSoft,
-                hasText ? UiChrome.Success : UiChrome.Muted);
-        }
-
-        private void RefreshClipboardPreview(bool updateStatus)
-        {
-            try
-            {
-                string text = _clipboardReader();
-                UpdateClipboardPreviewDisplay(text);
-                if (updateStatus)
-                {
-                    _clipboardStatusLabel.Text = String.IsNullOrEmpty(text)
-                        ? "\u526A\u8D34\u677F\u6682\u65E0\u53EF\u8F93\u5165\u7684\u6587\u672C\u5185\u5BB9"
-                        : "\u5DF2\u68C0\u6D4B\u5230\u526A\u8D34\u677F\u6587\u672C\uFF1B\u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3\u540E\u6309\u5FEB\u6377\u952E\u5373\u53EF\u8F93\u5165\u3002";
-                }
-            }
-            catch (Exception ex)
-            {
-                if (updateStatus)
-                    _clipboardStatusLabel.Text = "\u8BFB\u53D6\u526A\u8D34\u677F\u5931\u8D25\uFF1A" + ex.Message;
-            }
-        }
-
-        private void LayoutSettings()
-        {
-            int usable = Math.Max(200, _settingsBody.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
-            int inner = Math.Max(160, usable - 44);
-            int switchX = Math.Max(22, usable - 22 - _intervalToggle.Width);
-            _intervalToggle.Location = new Point(switchX, 18);
-            _intervalDescription.MaximumSize = new Size(Math.Max(100, switchX - 22 - 14), 0);
-            _intervalControl.Width = inner;
-            _intervalControl.Location = new Point(22, _intervalDescription.Bottom + 14);
-            _intervalUnitLabel.Width = Math.Max(80, inner - 88);
-
-            _infoText.MaximumSize = new Size(Math.Max(80, inner - 54), 0);
-            int infoHeight = Math.Max(52, _infoText.Height + 24);
-            int dividerTop = _intervalControl.Bottom + 12;
-            int infoTop = dividerTop + 10;
-            int naturalBottom = infoTop + infoHeight + 10;
-            int spare = _settingsBody.ClientSize.Height - naturalBottom;
-            bool showInfo = _settingsBody.ClientSize.Height >= naturalBottom;
-            _settingsDivider.Visible = showInfo;
-            _infoBox.Visible = showInfo;
-            if (showInfo)
-            {
-                if (spare > 0)
-                {
-                    dividerTop += spare;
-                    infoTop = dividerTop + 10;
-                }
-                _settingsDivider.Location = new Point(22, dividerTop);
-                _settingsDivider.Width = inner;
-                _infoBox.Location = new Point(22, infoTop);
-                _infoBox.Width = inner;
-                _infoBox.Height = infoHeight;
-            }
-            else
-            {
-                _settingsDivider.Bounds = new Rectangle(0, 0, 0, 0);
-                _infoBox.Bounds = new Rectangle(0, 0, 0, 0);
-            }
-        }
-
-        private void WireDropClick(Control control)
-        {
-            if (!(control is Button))
-                control.Click += BrowseForFile;
-            foreach (Control child in control.Controls)
-                WireDropClick(child);
-        }
-
-        private void EnableFileDrop(Control control)
-        {
-            control.AllowDrop = true;
-            control.DragEnter += FileDragEnter;
-            control.DragOver += FileDragEnter;
-            control.DragLeave += FileDragLeave;
-            control.DragDrop += FileDragDrop;
-            foreach (Control child in control.Controls)
-                EnableFileDrop(child);
-        }
-
-        private static string GetDroppedFile(DragEventArgs e)
-        {
-            if ((e.AllowedEffect & DragDropEffects.Copy) == 0 || e.Data == null ||
-                !e.Data.GetDataPresent(DataFormats.FileDrop))
-                return null;
-            string[] paths = e.Data.GetData(DataFormats.FileDrop) as string[];
-            return paths != null && paths.Length == 1 && File.Exists(paths[0]) ? paths[0] : null;
-        }
-
-        private void FileDragEnter(object sender, DragEventArgs e)
-        {
-            bool valid = GetDroppedFile(e) != null;
-            e.Effect = valid ? DragDropEffects.Copy : DragDropEffects.None;
-            Control control = sender as Control;
-            if (control != null && (control == _dropSurface || _dropSurface.Contains(control)))
-                _dropSurface.Dragging = valid;
-        }
-
-        private void FileDragLeave(object sender, EventArgs e)
-        {
-            Control control = sender as Control;
-            if (control != null && (control == _dropSurface || _dropSurface.Contains(control)))
-                _dropSurface.Dragging = false;
-        }
-
-        private void FileDragDrop(object sender, DragEventArgs e)
-        {
-            string path = GetDroppedFile(e);
-            e.Effect = path != null ? DragDropEffects.Copy : DragDropEffects.None;
-            _dropSurface.Dragging = false;
-            if (path != null)
-                SelectFile(path);
-        }
-
-        internal void RunFileDropSelfTest()
-        {
-            string originalPath = _selectedPath;
-            string originalStatus = _statusLabel.Text;
-            string temporaryPath = Path.Combine(Path.GetTempPath(),
-                "SimulateKeyboardInput-drop-" + Guid.NewGuid().ToString("N") + " \u6587\u672C.txt");
-            try
-            {
-                File.WriteAllText(temporaryPath, "drop test");
-                Control[] targets = new Control[] { _sourceTabs.TabPages[0], _dropSurface, _textInput };
-                foreach (Control target in targets)
-                {
-                    ClearFile();
-                    _statusLabel.Text = originalStatus;
-                    DataObject data = new DataObject(DataFormats.FileDrop, new string[] { temporaryPath });
-                    DragEventArgs drag = new DragEventArgs(data, 0, 0, 0, DragDropEffects.Copy, DragDropEffects.None);
-                    if (!target.AllowDrop)
-                        throw new InvalidOperationException("The file page and drop area must accept drops.");
-                    typeof(Control).GetMethod("OnDragEnter", System.Reflection.BindingFlags.Instance |
-                        System.Reflection.BindingFlags.NonPublic).Invoke(target, new object[] { drag });
-                    if (drag.Effect != DragDropEffects.Copy)
-                        throw new InvalidOperationException("A single existing file was not accepted.");
-                    typeof(Control).GetMethod("OnDragDrop", System.Reflection.BindingFlags.Instance |
-                        System.Reflection.BindingFlags.NonPublic).Invoke(target, new object[] { drag });
-                    if (_selectedPath != temporaryPath ||
-                        _selectedFileName.Text != Path.GetFileName(temporaryPath) ||
-                        _selectedFileSize.Text.Length == 0 || _textInput.Text != "drop test" ||
-                        _statusLabel.Text == originalStatus)
-                        throw new InvalidOperationException("A dropped file did not update the selection and status.");
-                }
-
-                object[] rejectedData = new object[]
-                {
-                    new string[] { Path.GetDirectoryName(temporaryPath) },
-                    new string[] { temporaryPath, temporaryPath },
-                    new string[] { temporaryPath + ".missing" },
-                    new string[0], "plain text"
-                };
-                foreach (object value in rejectedData)
-                {
-                    DataObject data = value is string[] ? new DataObject(DataFormats.FileDrop, value) :
-                        new DataObject(DataFormats.Text, value);
-                    DragEventArgs drag = new DragEventArgs(data, 0, 0, 0, DragDropEffects.Copy, DragDropEffects.Copy);
-                    FileDragEnter(_dropSurface, drag);
-                    FileDragDrop(_dropSurface, drag);
-                    if (drag.Effect != DragDropEffects.None || _selectedPath != temporaryPath ||
-                        _selectedFileName.Text != Path.GetFileName(temporaryPath))
-                        throw new InvalidOperationException("An invalid drop replaced the selected file.");
-                }
-                _textInput.Text = "pasted text";
-                if (_textInput.Text != "pasted text" || KeyboardInput.ReadText(temporaryPath) != "drop test")
-                    throw new InvalidOperationException("Editing the input must not change the selected file.");
-                ClearFile();
-                _textInput.Text = "manual text";
-                if (_selectedPath != null || _textInput.Text != "manual text")
-                    throw new InvalidOperationException("Text input must work without a selected file.");
-                string[] lineEndings = new string[] { "\r\n", "\n", "\r" };
-                foreach (string ending in lineEndings)
-                {
-                    File.WriteAllText(temporaryPath, "first" + ending + "\tsecond" + ending + "    third");
-                    SelectFile(temporaryPath);
-                    if (_textInput.Text.Replace("\r\n", "\n") != "first\n\tsecond\n    third")
-                        throw new InvalidOperationException("File line breaks and indentation must remain visible in the editor.");
-                }
-            }
-            finally
-            {
-                if (originalPath == null)
-                    ClearFile();
-                else
-                    SelectFile(originalPath);
-                _statusLabel.Text = originalStatus;
-                if (File.Exists(temporaryPath))
-                    File.Delete(temporaryPath);
-            }
+            MinMaxInfo mmi = (MinMaxInfo)Marshal.PtrToStructure(lParam, typeof(MinMaxInfo));
+            mmi.MaxPosition.X = Math.Abs(info.Work.Left - info.Monitor.Left);
+            mmi.MaxPosition.Y = Math.Abs(info.Work.Top - info.Monitor.Top);
+            mmi.MaxSize.X = Math.Abs(info.Work.Right - info.Work.Left);
+            mmi.MaxSize.Y = Math.Abs(info.Work.Bottom - info.Work.Top);
+            Marshal.StructureToPtr(mmi, lParam, true);
         }
 
         private bool RegisterShortcut(ShortcutConfiguration shortcut)
         {
-            _hotkeyRegistered = RegisterHotKey(Handle, HotkeyId,
-                shortcut.Modifiers | ModNoRepeat, shortcut.VirtualKey);
+            IntPtr handle = new WindowInteropHelper(this).Handle;
+            if (handle == IntPtr.Zero)
+                return false;
+            _hotkeyRegistered = RegisterHotKey(handle, HotkeyId, shortcut.Modifiers | ModNoRepeat, shortcut.VirtualKey);
             return _hotkeyRegistered;
         }
 
@@ -5366,50 +4539,60 @@ namespace SimulateKeyboardInput
         {
             if (_hotkeyRegistered)
             {
-                UnregisterHotKey(Handle, HotkeyId);
+                IntPtr handle = new WindowInteropHelper(this).Handle;
+                if (handle != IntPtr.Zero)
+                    UnregisterHotKey(handle, HotkeyId);
                 _hotkeyRegistered = false;
             }
         }
 
-        private void ChangeShortcut(object sender, EventArgs e)
+        private void SetReadyState(bool ready)
+        {
+            _hotkeyDot.SetResourceReference(Shape.FillProperty, ready ? "SuccessBrush" : "DangerBrush");
+            _hotkeyCapsule.ToolTip = ready
+                ? "\u5168\u5C40\u5FEB\u6377\u952E\u5DF2\u5C31\u7EEA\uFF0C\u70B9\u51FB\u4FEE\u6539"
+                : "\u5168\u5C40\u5FEB\u6377\u952E\u4E0D\u53EF\u7528\uFF0C\u70B9\u51FB\u66F4\u6362";
+        }
+
+        private void ChangeShortcut(object sender, RoutedEventArgs e)
         {
             ShortcutConfiguration previous = _shortcut;
             UnregisterCurrentShortcut();
             bool saved = false;
             try
             {
-                using (ShortcutDialog dialog = new ShortcutDialog(previous))
+                ShortcutDialog dialog = new ShortcutDialog(previous);
+                dialog.Owner = this;
+                if (dialog.ShowDialog() != true)
                 {
-                    if (dialog.ShowDialog(this) != DialogResult.OK)
-                    {
-                        SetStatus("\u5FEB\u6377\u952E\u672A\u66F4\u6539\u3002");
-                        return;
-                    }
-
-                    ShortcutConfiguration updated = dialog.SelectedShortcut;
-                    if (!RegisterShortcut(updated))
-                    {
-                        int error = Marshal.GetLastWin32Error();
-                        SetStatus("\u65B0\u5FEB\u6377\u952E\u4E0D\u53EF\u7528\uFF08Windows \u9519\u8BEF\u7801: " + error + "\uFF09\uFF1B\u53EF\u80FD\u5DF2\u88AB\u5360\u7528\u3002");
-                        return;
-                    }
-
-                    try
-                    {
-                        updated.Save();
-                    }
-                    catch (Exception ex)
-                    {
-                        SetStatus("\u4FDD\u5B58\u5FEB\u6377\u952E\u5931\u8D25\uFF1A" + ex.Message);
-                        return;
-                    }
-
-                    _shortcut = updated;
-                    ShowShortcut();
-                    SetReadyState(true);
-                    saved = true;
-                    SetStatus("\u5FEB\u6377\u952E\u5DF2\u66F4\u65B0\u5E76\u4FDD\u5B58\u3002");
+                    SetStatus("\u5FEB\u6377\u952E\u672A\u66F4\u6539\u3002");
+                    return;
                 }
+
+                ShortcutConfiguration updated = dialog.SelectedShortcut;
+                if (!RegisterShortcut(updated))
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    SetStatus("\u65B0\u5FEB\u6377\u952E\u4E0D\u53EF\u7528\uFF08Windows \u9519\u8BEF\u7801: " + error + "\uFF09\uFF1B\u53EF\u80FD\u5DF2\u88AB\u5360\u7528\u3002");
+                    return;
+                }
+
+                try
+                {
+                    updated.Save();
+                }
+                catch (Exception ex)
+                {
+                    SetStatus("\u4FDD\u5B58\u5FEB\u6377\u952E\u5931\u8D25\uFF1A" + ex.Message);
+                    return;
+                }
+
+                _shortcut = updated;
+                RenderHeaderHotkeyCaps();
+                UpdateBottomHotkeyHint();
+                SetReadyState(true);
+                saved = true;
+                SetStatus("\u5FEB\u6377\u952E\u5DF2\u66F4\u65B0\u5E76\u4FDD\u5B58\u3002");
             }
             catch (Exception ex)
             {
@@ -5421,7 +4604,8 @@ namespace SimulateKeyboardInput
                 {
                     UnregisterCurrentShortcut();
                     _shortcut = previous;
-                    ShowShortcut();
+                    RenderHeaderHotkeyCaps();
+                    UpdateBottomHotkeyHint();
                     if (RegisterShortcut(previous))
                         SetReadyState(true);
                     else
@@ -5433,14 +4617,160 @@ namespace SimulateKeyboardInput
             }
         }
 
+        private void BrowseForFile(object sender, RoutedEventArgs e)
+        {
+            OpenFileDialog dialog = new OpenFileDialog();
+            dialog.Title = "\u9009\u62E9\u8981\u8F93\u5165\u7684\u6587\u672C\u6587\u4EF6";
+            dialog.Filter = "\u6587\u672C\u6587\u4EF6 (*.txt;*.text;*.md;*.csv;*.log)|*.txt;*.text;*.md;*.csv;*.log|\u6240\u6709\u6587\u4EF6 (*.*)|*.*";
+            dialog.Multiselect = false;
+            dialog.CheckFileExists = true;
+            if (dialog.ShowDialog(this) == true)
+                SelectFile(dialog.FileName);
+        }
+
+        private void SelectFile(string path)
+        {
+            string text;
+            try
+            {
+                text = KeyboardInput.ReadText(path);
+            }
+            catch (Exception ex)
+            {
+                SetFileStatus("\u8BFB\u53D6\u5931\u8D25\uFF1A" + ex.Message);
+                return;
+            }
+            _selectedPath = path;
+            _textInput.Text = text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
+            _fileEmptyBar.Visibility = Visibility.Collapsed;
+            _fileLoadedChip.Visibility = Visibility.Visible;
+            _fileNameLabel.Text = System.IO.Path.GetFileName(path);
+            long length = 0;
+            try { length = new FileInfo(path).Length; } catch { }
+            _fileSizeLabel.Text = FormatFileSize(length);
+            UpdateTextState();
+            if (_hotkeyRegistered && text.Length > 0)
+                SetFileStatus("\u6587\u4EF6\u5DF2\u5BFC\u5165\uFF1B\u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3\u540E\u6309 " + _shortcut.DisplayText() + "\u3002");
+            else if (!_hotkeyRegistered)
+                SetFileStatus("\u6587\u4EF6\u5DF2\u5BFC\u5165\uFF0C\u4F46\u5168\u5C40\u5FEB\u6377\u952E\u4E0D\u53EF\u7528\u3002");
+        }
+
+        private void ClearFile()
+        {
+            _selectedPath = null;
+            _textInput.Clear();
+            _fileNameLabel.Text = String.Empty;
+            _fileSizeLabel.Text = String.Empty;
+            _fileEmptyBar.Visibility = Visibility.Visible;
+            _fileLoadedChip.Visibility = Visibility.Collapsed;
+            UpdateTextState();
+        }
+
+        private void UpdateTextState()
+        {
+            string content = _textInput.Text ?? String.Empty;
+            bool hasText = content.Length > 0;
+            _textPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+            int lines = hasText ? content.Replace("\r\n", "\n").Split('\n').Length : 0;
+            _textStatsLabel.Text = content.Length + " \u5B57\u7B26 \u00B7 " + lines + " \u884C";
+            _textReadyBadge.SetResourceReference(Border.BackgroundProperty, hasText ? "SuccessSoftBrush" : "BgSurfaceAlt");
+            _textReadyBadgeText.SetResourceReference(TextBlock.ForegroundProperty, hasText ? "SuccessBrush" : "TextMuted");
+            _textReadyBadgeText.Text = hasText ? "\u2713 \u5185\u5BB9\u5DF2\u5C31\u7EEA" : "\u7B49\u5F85\u8F93\u5165";
+            if (!hasText)
+                SetFileStatus("\u7B49\u5F85\u8F93\u5165\u6587\u672C\u6216\u9009\u62E9\u6587\u4EF6");
+            else if (_hotkeyRegistered)
+                SetFileStatus("\u5185\u5BB9\u5DF2\u51C6\u5907\uFF1B\u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3\u540E\u6309 " + _shortcut.DisplayText() + "\u3002");
+            else
+                SetFileStatus("\u5185\u5BB9\u5DF2\u51C6\u5907\uFF0C\u4F46\u5168\u5C40\u5FEB\u6377\u952E\u4E0D\u53EF\u7528\uFF0C\u8BF7\u70B9\u51FB\u53F3\u4E0A\u89D2\u5FEB\u6377\u952E\u80F6\u56CA\u66F4\u6362\u3002");
+        }
+
+        private static string FormatFileSize(long bytes)
+        {
+            if (bytes < 1024)
+                return bytes.ToString(CultureInfo.CurrentCulture) + " B";
+            if (bytes < 1024 * 1024)
+                return (bytes / 1024.0).ToString("0.0", CultureInfo.CurrentCulture) + " KB";
+            return (bytes / (1024.0 * 1024.0)).ToString("0.0", CultureInfo.CurrentCulture) + " MB";
+        }
+
+        private static string GetDroppedFile(IDataObject data, DragDropEffects allowed)
+        {
+            if ((allowed & DragDropEffects.Copy) == 0 || data == null || !data.GetDataPresent(DataFormats.FileDrop))
+                return null;
+            string[] paths = data.GetData(DataFormats.FileDrop) as string[];
+            return paths != null && paths.Length == 1 && File.Exists(paths[0]) ? paths[0] : null;
+        }
+
+        private void FileDragEnter(object sender, DragEventArgs e)
+        {
+            bool valid = GetDroppedFile(e.Data, e.AllowedEffects) != null;
+            e.Effects = valid ? DragDropEffects.Copy : DragDropEffects.None;
+            _dropOverlay.Visibility = valid ? Visibility.Visible : Visibility.Collapsed;
+            e.Handled = true;
+        }
+
+        private void FileDragLeave(object sender, DragEventArgs e)
+        {
+            _dropOverlay.Visibility = Visibility.Collapsed;
+        }
+
+        private void FileDragDrop(object sender, DragEventArgs e)
+        {
+            string path = GetDroppedFile(e.Data, e.AllowedEffects);
+            e.Effects = path != null ? DragDropEffects.Copy : DragDropEffects.None;
+            _dropOverlay.Visibility = Visibility.Collapsed;
+            if (path != null)
+                SelectFile(path);
+            e.Handled = true;
+        }
+
+        private void UpdateClipboardPreviewDisplay(string text)
+        {
+            string normalized = String.IsNullOrEmpty(text)
+                ? String.Empty
+                : text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
+            if (_clipPreview.Text != normalized)
+                _clipPreview.Text = normalized;
+            bool hasText = normalized.Length > 0;
+            _clipEmptyOverlay.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+            _clipBadge.SetResourceReference(Border.BackgroundProperty, hasText ? "SuccessSoftBrush" : "BgSurfaceAlt");
+            _clipBadgeText.SetResourceReference(TextBlock.ForegroundProperty, hasText ? "SuccessBrush" : "TextMuted");
+            _clipBadgeText.Text = hasText
+                ? "\u2713 \u5DF2\u6355\u83B7\u6587\u672C \u00B7 " + normalized.Length + " \u5B57\u7B26"
+                : "\u526A\u8D34\u677F\u6682\u65E0\u6587\u672C";
+        }
+
+        private void RefreshClipboardPreview(bool updateStatus)
+        {
+            try
+            {
+                string text = _clipboardReader();
+                UpdateClipboardPreviewDisplay(text);
+                if (updateStatus)
+                {
+                    SetClipboardStatus(String.IsNullOrEmpty(text)
+                        ? "\u526A\u8D34\u677F\u6682\u65E0\u53EF\u8F93\u5165\u7684\u6587\u672C\u5185\u5BB9"
+                        : "\u5DF2\u68C0\u6D4B\u5230\u526A\u8D34\u677F\u6587\u672C\uFF1B\u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3\u540E\u6309\u5FEB\u6377\u952E\u5373\u53EF\u8F93\u5165\u3002");
+                }
+            }
+            catch (Exception ex)
+            {
+                if (updateStatus)
+                    SetClipboardStatus("\u8BFB\u53D6\u526A\u8D34\u677F\u5931\u8D25\uFF1A" + ex.Message);
+            }
+        }
+
         private void HandleHotkey()
         {
             if (!_hotkeyRegistered)
                 return;
+            _textIntervalStepper.Commit();
+            _clipIntervalStepper.Commit();
+            _manualView.CommitPendingEdits();
             if (_manualRunning)
             {
                 _cancelSending = true;
-                _manualPanel.SetRunState(true, "\u6536\u5230\u505C\u6B62\u6307\u4EE4\uFF0C\u6B63\u5728\u7ED3\u675F\u64CD\u4F5C\u2026");
+                _manualView.SetRunState(true, "\u6536\u5230\u505C\u6B62\u6307\u4EE4\uFF0C\u6B63\u5728\u7ED3\u675F\u64CD\u4F5C\u2026");
                 return;
             }
             if (_isSending)
@@ -5448,19 +4778,20 @@ namespace SimulateKeyboardInput
                 SetStatus("\u6B63\u5728\u9010\u5B57\u7B26\u8F93\u5165\uFF0C\u8BF7\u7A0D\u5019\u3002");
                 return;
             }
-            if (_sourceTabs.SelectedTab == _manualTab)
+            IntPtr selfHandle = new WindowInteropHelper(this).Handle;
+            if (_activeTab == 2)
             {
-                if (GetForegroundWindow() == Handle)
+                if (GetForegroundWindow() == selfHandle)
                 {
-                    _manualPanel.SetRunState(false, "\u8BF7\u5148\u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3\uFF0C\u518D\u6309\u5FEB\u6377\u952E\u6267\u884C\u3002");
+                    _manualView.SetRunState(false, "\u8BF7\u5148\u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3\uFF0C\u518D\u6309\u5FEB\u6377\u952E\u6267\u884C\u3002");
                     return;
                 }
                 StartManualProgram();
                 return;
             }
-            if (_sourceTabs.SelectedTab == _clipboardTab)
+            if (_activeTab == 1)
             {
-                if (GetForegroundWindow() == Handle)
+                if (GetForegroundWindow() == selfHandle)
                 {
                     SetClipboardStatus("\u8BF7\u5148\u5207\u6362\u5230\u76EE\u6807\u7A97\u53E3\uFF0C\u518D\u6309\u5FEB\u6377\u952E\u8F93\u5165\u3002");
                     return;
@@ -5478,33 +4809,31 @@ namespace SimulateKeyboardInput
                     });
                 return;
             }
-            string text = _textInput.Text;
 
+            string text = _textInput.Text;
             if (text.Length == 0)
             {
-                SetStatus("\u8BF7\u5148\u8F93\u5165\u6587\u672C\u6216\u9009\u62E9\u6587\u4EF6\u3002");
+                SetFileStatus("\u8BF7\u5148\u8F93\u5165\u6587\u672C\u6216\u9009\u62E9\u6587\u4EF6\u3002");
                 return;
             }
-
             if (!WaitForHotkeyRelease())
             {
-                SetStatus("\u8BF7\u5148\u677E\u5F00\u5FEB\u6377\u952E\u540E\u91CD\u8BD5\u3002");
+                SetFileStatus("\u8BF7\u5148\u677E\u5F00\u5FEB\u6377\u952E\u540E\u91CD\u8BD5\u3002");
                 return;
             }
-
             try
             {
-                if (_intervalToggle.Checked)
-                    StartIntervalSend(text, (int)_intervalMillisecondsInput.Value, SetFileStatus);
+                if (_textIntervalEnabled)
+                    StartIntervalSend(text, (int)_textIntervalStepper.Value, SetFileStatus);
                 else
                 {
                     KeyboardInput.SendText(text);
-                    SetStatus("\u8F93\u5165\u5B8C\u6210\u3002");
+                    SetFileStatus("\u8F93\u5165\u5B8C\u6210\u3002");
                 }
             }
             catch (Exception ex)
             {
-                SetStatus("\u8F93\u5165\u5931\u8D25\uFF1A" + ex.Message);
+                SetFileStatus("\u8F93\u5165\u5931\u8D25\uFF1A" + ex.Message);
             }
         }
 
@@ -5528,17 +4857,15 @@ namespace SimulateKeyboardInput
                 SetClipboardStatus("\u526A\u8D34\u677F\u4E2D\u6CA1\u6709\u53EF\u8F93\u5165\u7684\u6587\u672C\u5185\u5BB9\u3002");
                 return;
             }
-
             if (!waitForRelease())
             {
                 SetClipboardStatus("\u8BF7\u5148\u677E\u5F00\u5FEB\u6377\u952E\u540E\u91CD\u8BD5\u3002");
                 return;
             }
-
             try
             {
-                if (_clipboardIntervalToggle.Checked)
-                    sendWithInterval(text, (int)_clipboardIntervalMillisecondsInput.Value);
+                if (_clipIntervalEnabled)
+                    sendWithInterval(text, (int)_clipIntervalStepper.Value);
                 else
                     sendFast(text);
             }
@@ -5548,96 +4875,29 @@ namespace SimulateKeyboardInput
             }
         }
 
-        internal void RunClipboardSelfTest()
-        {
-            Func<string> originalReader = _clipboardReader;
-            ModernTabPage originalTab = _sourceTabs.SelectedTab;
-            string originalStatus = _clipboardStatusLabel.Text;
-            bool originalIntervalChecked = _clipboardIntervalToggle.Checked;
-            decimal originalIntervalValue = _clipboardIntervalMillisecondsInput.Value;
-            try
-            {
-                string currentClipboard = "line1\n\tline2";
-                _clipboardReader = delegate { return currentClipboard; };
-                _sourceTabs.SelectedTab = _clipboardTab;
-
-                if (_clipboardPreview.Input.Text.Replace("\r\n", "\n") != "line1\n\tline2")
-                    throw new InvalidOperationException("Switching to the clipboard page did not refresh the preview.");
-
-                List<string> sentFast = new List<string>();
-                List<string> sentInterval = new List<string>();
-                int capturedInterval = 0;
-
-                currentClipboard = "updated clipboard text";
-                _clipboardIntervalToggle.Checked = false;
-                ExecuteClipboardTrigger(
-                    delegate { return true; },
-                    delegate(string value) { sentFast.Add(value); SetClipboardStatus("\u526A\u8D34\u677F\u6587\u672C\u8F93\u5165\u5B8C\u6210\u3002"); },
-                    delegate(string value, int interval) { sentInterval.Add(value); capturedInterval = interval; });
-                if (sentFast.Count != 1 || sentFast[0] != "updated clipboard text" ||
-                    _clipboardPreview.Input.Text != "updated clipboard text")
-                    throw new InvalidOperationException("Clipboard trigger did not send the latest clipboard text.");
-
-                currentClipboard = "paced text";
-                _clipboardIntervalToggle.Checked = true;
-                _clipboardIntervalMillisecondsInput.Value = 35;
-                ExecuteClipboardTrigger(
-                    delegate { return true; },
-                    delegate(string value) { sentFast.Add(value); },
-                    delegate(string value, int interval) { sentInterval.Add(value); capturedInterval = interval; });
-                if (sentInterval.Count != 1 || sentInterval[0] != "paced text" || capturedInterval != 35)
-                    throw new InvalidOperationException("Clipboard trigger did not use the configured character interval.");
-
-                currentClipboard = String.Empty;
-                ExecuteClipboardTrigger(
-                    delegate { return true; },
-                    delegate(string value) { sentFast.Add(value); },
-                    delegate(string value, int interval) { sentInterval.Add(value); });
-                if (sentFast.Count != 1 || sentInterval.Count != 1 || _clipboardPreview.Input.Text.Length != 0)
-                    throw new InvalidOperationException("Empty clipboard text must not be sent.");
-
-                _clipboardReader = delegate { throw new IOException("locked"); };
-                ExecuteClipboardTrigger(
-                    delegate { return true; },
-                    delegate(string value) { sentFast.Add(value); },
-                    delegate(string value, int interval) { sentInterval.Add(value); });
-                if (sentFast.Count != 1 || sentInterval.Count != 1 || !_clipboardStatusLabel.Text.Contains("locked"))
-                    throw new InvalidOperationException("Clipboard read errors must be reported in status without sending.");
-            }
-            finally
-            {
-                _clipboardReader = originalReader;
-                _clipboardIntervalToggle.Checked = originalIntervalChecked;
-                _clipboardIntervalMillisecondsInput.Value = originalIntervalValue;
-                _clipboardStatusLabel.Text = originalStatus;
-                _sourceTabs.SelectedTab = originalTab;
-            }
-        }
-
         private void StartManualProgram()
         {
             ManualProgram program;
             try
             {
-                program = _manualPanel.GetProgram();
+                program = _manualView.GetProgram();
                 ManualProgramValidator.Validate(program, true);
             }
             catch (Exception ex)
             {
-                _manualPanel.SetRunState(false, "\u65E0\u6CD5\u8FD0\u884C\uFF1A" + ex.Message);
+                _manualView.SetRunState(false, "\u65E0\u6CD5\u8FD0\u884C\uFF1A" + ex.Message);
                 return;
             }
-
             if (!WaitForHotkeyRelease())
             {
-                _manualPanel.SetRunState(false, "\u8BF7\u5148\u677E\u5F00\u5FEB\u6377\u952E\u540E\u91CD\u8BD5\u3002");
+                _manualView.SetRunState(false, "\u8BF7\u5148\u677E\u5F00\u5FEB\u6377\u952E\u540E\u91CD\u8BD5\u3002");
                 return;
             }
 
             _isSending = true;
             _manualRunning = true;
             _cancelSending = false;
-            _manualPanel.SetRunState(true, "\u6B63\u5728\u8FD0\u884C\u64CD\u4F5C\u6D41\u7A0B\uFF1B\u518D\u6B21\u6309\u5FEB\u6377\u952E\u53EF\u53D6\u6D88\u3002");
+            _manualView.SetRunState(true, "\u6B63\u5728\u8FD0\u884C\u64CD\u4F5C\u6D41\u7A0B\uFF1B\u518D\u6B21\u6309\u5FEB\u6377\u952E\u53EF\u53D6\u6D88\u3002");
 
             Thread worker = new Thread(delegate()
             {
@@ -5645,13 +4905,10 @@ namespace SimulateKeyboardInput
                 try
                 {
                     bool completed = ManualProgramRunner.Run(program,
-                        delegate(string text, Func<bool> cancellationRequested)
-                        {
-                            return KeyboardInput.SendTextCancellable(text, cancellationRequested);
-                        },
+                        delegate(string text, Func<bool> cancel) { return KeyboardInput.SendTextCancellable(text, cancel); },
                         delegate(string chord) { KeyboardInput.SendKeyChord(chord); },
                         delegate { return _cancelSending; },
-                        delegate(int milliseconds) { Thread.Sleep(milliseconds); });
+                        delegate(int ms) { Thread.Sleep(ms); });
                     finalStatus = completed ? "\u64CD\u4F5C\u6D41\u7A0B\u6267\u884C\u5B8C\u6210\u3002" : "\u64CD\u4F5C\u6D41\u7A0B\u5DF2\u505C\u6B62\u3002";
                 }
                 catch (Exception ex)
@@ -5659,38 +4916,18 @@ namespace SimulateKeyboardInput
                     finalStatus = "\u6267\u884C\u5931\u8D25\uFF1A" + ex.Message;
                 }
 
-                if (!IsDisposed && IsHandleCreated)
+                if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
                 {
-                    try
+                    Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        BeginInvoke(new MethodInvoker(delegate
-                        {
-                            _manualRunning = false;
-                            _isSending = false;
-                            _manualPanel.SetRunState(false, finalStatus);
-                        }));
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        // The form may be disposed while the background sender exits.
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        // The form may be closing while the background sender exits.
-                    }
+                        _manualRunning = false;
+                        _isSending = false;
+                        _manualView.SetRunState(false, finalStatus);
+                    }));
                 }
             });
             worker.IsBackground = true;
-            try
-            {
-                worker.Start();
-            }
-            catch (Exception ex)
-            {
-                _manualRunning = false;
-                _isSending = false;
-                _manualPanel.SetRunState(false, "\u542F\u52A8\u5931\u8D25\uFF1A" + ex.Message);
-            }
+            worker.Start();
         }
 
         private void StartIntervalSend(string text, int intervalMilliseconds, Action<string> statusSetter)
@@ -5702,8 +4939,7 @@ namespace SimulateKeyboardInput
                 string finalStatus;
                 try
                 {
-                    bool completed = KeyboardInput.SendTextWithInterval(text, intervalMilliseconds,
-                        delegate { return _cancelSending; });
+                    bool completed = KeyboardInput.SendTextWithInterval(text, intervalMilliseconds, delegate { return _cancelSending; });
                     finalStatus = completed ? "\u8F93\u5165\u5B8C\u6210\u3002" : "\u8F93\u5165\u5DF2\u53D6\u6D88\u3002";
                 }
                 catch (Exception ex)
@@ -5711,36 +4947,17 @@ namespace SimulateKeyboardInput
                     finalStatus = "\u8F93\u5165\u5931\u8D25\uFF1A" + ex.Message;
                 }
 
-                if (!IsDisposed && IsHandleCreated)
+                if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
                 {
-                    try
+                    Dispatcher.BeginInvoke(new Action(delegate
                     {
-                        BeginInvoke(new MethodInvoker(delegate
-                        {
-                            _isSending = false;
-                            statusSetter(finalStatus);
-                        }));
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        // The form may be disposed while the background sender exits.
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        // The form may be closing while the background sender exits.
-                    }
+                        _isSending = false;
+                        statusSetter(finalStatus);
+                    }));
                 }
             });
             worker.IsBackground = true;
-            try
-            {
-                worker.Start();
-            }
-            catch
-            {
-                _isSending = false;
-                throw;
-            }
+            worker.Start();
             statusSetter("\u6B63\u5728\u9010\u5B57\u7B26\u8F93\u5165\u2026");
         }
 
@@ -5749,12 +4966,9 @@ namespace SimulateKeyboardInput
             DateTime deadline = DateTime.UtcNow.AddSeconds(2);
             while (DateTime.UtcNow < deadline)
             {
-                bool controlDown = (_shortcut.Modifiers & ShortcutConfiguration.ModifierControl) != 0 &&
-                    (GetAsyncKeyState(VkControl) & 0x8000) != 0;
-                bool altDown = (_shortcut.Modifiers & ShortcutConfiguration.ModifierAlt) != 0 &&
-                    (GetAsyncKeyState(VkMenu) & 0x8000) != 0;
-                bool shiftDown = (_shortcut.Modifiers & ShortcutConfiguration.ModifierShift) != 0 &&
-                    (GetAsyncKeyState(VkShift) & 0x8000) != 0;
+                bool controlDown = (_shortcut.Modifiers & ShortcutConfiguration.ModifierControl) != 0 && (GetAsyncKeyState(VkControl) & 0x8000) != 0;
+                bool altDown = (_shortcut.Modifiers & ShortcutConfiguration.ModifierAlt) != 0 && (GetAsyncKeyState(VkMenu) & 0x8000) != 0;
+                bool shiftDown = (_shortcut.Modifiers & ShortcutConfiguration.ModifierShift) != 0 && (GetAsyncKeyState(VkShift) & 0x8000) != 0;
                 bool triggerDown = (GetAsyncKeyState((int)_shortcut.VirtualKey) & 0x8000) != 0;
                 if (!controlDown && !altDown && !shiftDown && !triggerDown)
                 {
@@ -5768,31 +4982,304 @@ namespace SimulateKeyboardInput
 
         private void SetFileStatus(string text)
         {
-            _statusLabel.Text = text;
+            _fileStatus = text ?? String.Empty;
+            if (_activeTab == 0)
+                SyncBottomStatusBar();
         }
 
         private void SetClipboardStatus(string text)
         {
-            _clipboardStatusLabel.Text = text;
+            _clipboardStatus = text ?? String.Empty;
+            if (_activeTab == 1)
+                SyncBottomStatusBar();
         }
 
         private void SetStatus(string text)
         {
-            if (_sourceTabs.SelectedTab == _manualTab)
-                _manualPanel.SetStatusText(text);
-            else if (_sourceTabs.SelectedTab == _clipboardTab)
-                _clipboardStatusLabel.Text = text;
+            if (_activeTab == 2)
+                _manualView.SetStatusText(text);
+            else if (_activeTab == 1)
+                SetClipboardStatus(text);
             else
-                _statusLabel.Text = text;
+                SetFileStatus(text);
+        }
+
+        private void SyncBottomStatusBar()
+        {
+            if (_activeTab == 2)
+                _bottomStatusText.Text = _manualStatus;
+            else if (_activeTab == 1)
+                _bottomStatusText.Text = _clipboardStatus;
+            else
+                _bottomStatusText.Text = _fileStatus;
+        }
+
+        // ========== WPF UI SELF-TESTS ==========
+        internal void RunUiSelfTests()
+        {
+            RunStatusRoutingSelfTest();
+            RunFileDropSelfTest();
+            RunClipboardSelfTest();
+            RunThemeToggleSelfTest();
+            RunControlsEdgeCaseSelfTest();
+            _manualView.RunCaptureIntegrationSelfTest();
+        }
+
+        private void RunControlsEdgeCaseSelfTest()
+        {
+            // Hotkey keycap split for Ctrl++ (Oemplus)
+            List<string> plusParts = ThemeManager.SplitHotkeyDisplay("Ctrl++");
+            if (plusParts.Count != 2 || plusParts[0] != "Ctrl" || plusParts[1] != "+")
+                throw new InvalidOperationException("SplitHotkeyDisplay failed for Ctrl++.");
+            List<string> multiParts = ThemeManager.SplitHotkeyDisplay("Ctrl+Alt+Shift++");
+            if (multiParts.Count != 4 || multiParts[3] != "+")
+                throw new InvalidOperationException("SplitHotkeyDisplay failed for Ctrl+Alt+Shift++.");
+
+            // NumericStepper commit, clamping, and invalid text recovery
+            NumericStepper stepper = new NumericStepper { Minimum = 1, Maximum = 1000, Increment = 5, Value = 50 };
+            stepper.SetRawTextForSelfTest("275");
+            stepper.Commit();
+            if (stepper.Value != 275)
+                throw new InvalidOperationException("NumericStepper.Commit did not commit typed value.");
+            stepper.SetRawTextForSelfTest("99999");
+            stepper.Commit();
+            if (stepper.Value != 1000)
+                throw new InvalidOperationException("NumericStepper.Commit did not clamp out-of-range value.");
+            stepper.SetRawTextForSelfTest("invalid-abc");
+            stepper.Commit();
+            if (stepper.Value != 1000 || stepper.GetRawTextForSelfTest() != "1000")
+                throw new InvalidOperationException("NumericStepper.Commit did not restore previous value on invalid text.");
+        }
+
+        private void RunStatusRoutingSelfTest()
+        {
+            Func<string> origReader = _clipboardReader;
+            int originalTab = _activeTab;
+            string origFile = _fileStatus;
+            string origClip = _clipboardStatus;
+            string origManual = _manualStatus;
+            try
+            {
+                _clipboardReader = delegate { return String.Empty; };
+                SwitchTab(2);
+                SetStatus("manual route test");
+                if (_fileStatus != origFile || _clipboardStatus != origClip || _manualView.GetStatusTextForSelfTest() != "manual route test")
+                    throw new InvalidOperationException("Manual status leaked to inactive views.");
+
+                SwitchTab(1);
+                SetStatus("clip route test");
+                if (_fileStatus != origFile || _manualView.GetStatusTextForSelfTest() != "manual route test" || _clipboardStatus != "clip route test")
+                    throw new InvalidOperationException("Clipboard status leaked to inactive views.");
+
+                SwitchTab(0);
+                SetStatus("file route test");
+                if (_fileStatus != "file route test" || _clipboardStatus != "clip route test" || _manualView.GetStatusTextForSelfTest() != "manual route test")
+                    throw new InvalidOperationException("File status leaked to inactive views.");
+            }
+            finally
+            {
+                _clipboardReader = origReader;
+                _fileStatus = origFile;
+                _clipboardStatus = origClip;
+                _manualView.SetStatusText(origManual);
+                SwitchTab(originalTab);
+            }
+        }
+
+        private void RunFileDropSelfTest()
+        {
+            string tempPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "SimulateKeyboardInput-wpf-drop-" + Guid.NewGuid().ToString("N") + " \u6587\u672C.txt");
+            try
+            {
+                File.WriteAllText(tempPath, "drop test");
+                DataObject validData = new DataObject(DataFormats.FileDrop, new string[] { tempPath });
+                string accepted = GetDroppedFile(validData, DragDropEffects.Copy);
+                if (accepted != tempPath)
+                    throw new InvalidOperationException("Valid single file drop was rejected.");
+                SelectFile(accepted);
+                if (_selectedPath != tempPath || _fileNameLabel.Text != System.IO.Path.GetFileName(tempPath) || _textInput.Text != "drop test")
+                    throw new InvalidOperationException("Selecting dropped file did not update UI state.");
+
+                DataObject[] invalidDrops = new DataObject[]
+                {
+                    new DataObject(DataFormats.FileDrop, new string[] { System.IO.Path.GetDirectoryName(tempPath) }),
+                    new DataObject(DataFormats.FileDrop, new string[] { tempPath, tempPath }),
+                    new DataObject(DataFormats.FileDrop, new string[] { tempPath + ".missing" }),
+                    new DataObject(DataFormats.FileDrop, new string[0]),
+                    new DataObject(DataFormats.Text, "plain text")
+                };
+                for (int i = 0; i < invalidDrops.Length; i++)
+                {
+                    if (GetDroppedFile(invalidDrops[i], DragDropEffects.Copy) != null)
+                        throw new InvalidOperationException("Invalid drop payload was accepted.");
+                }
+
+                _textInput.Text = "edited locally";
+                if (KeyboardInput.ReadText(tempPath) != "drop test")
+                    throw new InvalidOperationException("Editing text modified original file.");
+
+                ClearFile();
+                _textInput.Text = "manual text";
+                if (_selectedPath != null || _textInput.Text != "manual text")
+                    throw new InvalidOperationException("Manual text input failed after clearing file.");
+            }
+            finally
+            {
+                ClearFile();
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+        }
+
+        private void RunClipboardSelfTest()
+        {
+            Func<string> originalReader = _clipboardReader;
+            int originalTab = _activeTab;
+            try
+            {
+                string currentClip = "line1\n\tline2";
+                _clipboardReader = delegate { return currentClip; };
+                SwitchTab(1);
+                if (_clipPreview.Text.Replace("\r\n", "\n") != "line1\n\tline2")
+                    throw new InvalidOperationException("Switching to clipboard tab did not refresh preview.");
+
+                List<string> sentFast = new List<string>();
+                List<string> sentPaced = new List<string>();
+                int capturedMs = 0;
+
+                currentClip = "updated clip";
+                SetClipboardIntervalMode(false);
+                ExecuteClipboardTrigger(
+                    delegate { return true; },
+                    delegate(string v) { sentFast.Add(v); },
+                    delegate(string v, int ms) { sentPaced.Add(v); capturedMs = ms; });
+                if (sentFast.Count != 1 || sentFast[0] != "updated clip")
+                    throw new InvalidOperationException("Clipboard fast trigger failed.");
+
+                currentClip = "paced clip";
+                SetClipboardIntervalMode(true);
+                _clipIntervalStepper.Value = 35;
+                ExecuteClipboardTrigger(
+                    delegate { return true; },
+                    delegate(string v) { sentFast.Add(v); },
+                    delegate(string v, int ms) { sentPaced.Add(v); capturedMs = ms; });
+                if (sentPaced.Count != 1 || sentPaced[0] != "paced clip" || capturedMs != 35)
+                    throw new InvalidOperationException("Clipboard paced trigger failed.");
+
+                currentClip = String.Empty;
+                ExecuteClipboardTrigger(
+                    delegate { return true; },
+                    delegate(string v) { sentFast.Add(v); },
+                    delegate(string v, int ms) { sentPaced.Add(v); });
+                if (sentFast.Count != 1 || sentPaced.Count != 1)
+                    throw new InvalidOperationException("Empty clipboard text must not be sent.");
+
+                _clipboardReader = delegate { throw new IOException("locked"); };
+                ExecuteClipboardTrigger(
+                    delegate { return true; },
+                    delegate(string v) { sentFast.Add(v); },
+                    delegate(string v, int ms) { sentPaced.Add(v); });
+                if (!_clipboardStatus.Contains("locked"))
+                    throw new InvalidOperationException("Clipboard read error was not surfaced.");
+            }
+            finally
+            {
+                _clipboardReader = originalReader;
+                SetClipboardIntervalMode(false);
+                _clipIntervalStepper.Value = 50;
+                SwitchTab(originalTab);
+            }
+        }
+
+        private void RunThemeToggleSelfTest()
+        {
+            bool origDark = ThemeManager.IsDark;
+            string tempTheme = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "SimulateKeyboardInput-wpf-theme-" + Guid.NewGuid().ToString("N") + ".conf");
+            try
+            {
+                ThemeManager.SaveThemeTo(tempTheme, true);
+                if (!ThemeManager.LoadThemeFrom(tempTheme))
+                    throw new InvalidOperationException("Dark theme preference did not round-trip.");
+                ThemeManager.SaveThemeTo(tempTheme, false);
+                if (ThemeManager.LoadThemeFrom(tempTheme))
+                    throw new InvalidOperationException("Light theme preference did not round-trip.");
+
+                ThemeManager.SetTheme(origDark);
+                ThemeManager.RefreshWindowColors(this);
+                SolidColorBrush before = (SolidColorBrush)Resources.MergedDictionaries[0]["BgCanvas"];
+                ToggleTheme(false);
+                SolidColorBrush after = (SolidColorBrush)Resources.MergedDictionaries[0]["BgCanvas"];
+                if (ThemeManager.IsDark == origDark || before.Color == after.Color)
+                    throw new InvalidOperationException("Toggling theme did not update WPF color resources.");
+                ToggleTheme(false);
+                SolidColorBrush restored = (SolidColorBrush)Resources.MergedDictionaries[0]["BgCanvas"];
+                if (ThemeManager.IsDark != origDark || restored.Color != before.Color)
+                    throw new InvalidOperationException("Toggling theme twice did not restore WPF color resources.");
+            }
+            finally
+            {
+                ThemeManager.SetTheme(origDark);
+                ThemeManager.RefreshWindowColors(this);
+                if (File.Exists(tempTheme))
+                    File.Delete(tempTheme);
+            }
         }
     }
 
+    public static class AppHost
+    {
+        public static string RunUiSelfTests()
+        {
+            WpfKeyCaptureBox.RunCaptureSelfTests();
+            MainWindow window = new MainWindow();
+            window.RunUiSelfTests();
+            return "WPF UI self-test passed: key capture, status routing, file drag-and-drop, clipboard live trigger, theme switching, and manual flow inspector.";
+        }
+
+        [STAThread]
+        public static void Run()
+        {
+            ThemeManager.LoadTheme();
+            MainWindow window = new MainWindow();
+            if (Application.Current == null)
+            {
+                Application app = new Application();
+                app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+                app.Run(window);
+            }
+            else
+            {
+                window.ShowDialog();
+            }
+        }
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            if (args != null && args.Length > 0 &&
+                (String.Equals(args[0], "--self-test", StringComparison.OrdinalIgnoreCase) ||
+                 String.Equals(args[0], "-SelfTest", StringComparison.OrdinalIgnoreCase)))
+            {
+                KeyboardInput.RunSelfTests();
+                ManualProgramTests.RunSelfTests();
+                RunUiSelfTests();
+                return 0;
+            }
+            Run();
+            return 0;
+        }
+    }
 }
 '@
 
     Add-Type -TypeDefinition $source -ReferencedAssemblies @(
+        ([System.Windows.Window].Assembly.Location),
+        ([System.Windows.Media.Visual].Assembly.Location),
+        ([System.Windows.DependencyObject].Assembly.Location),
+        ([System.Xaml.XamlReader].Assembly.Location),
         'System.Windows.Forms.dll',
-        'System.Drawing.dll',
         'System.Runtime.Serialization.dll',
         'System.Xml.dll'
     )
@@ -5801,7 +5288,8 @@ namespace SimulateKeyboardInput
 if ($SelfTest) {
     Write-Output ([SimulateKeyboardInput.KeyboardInput]::RunSelfTests())
     Write-Output ([SimulateKeyboardInput.ManualProgramTests]::RunSelfTests())
+    Write-Output ([SimulateKeyboardInput.Ui.AppHost]::RunUiSelfTests())
     exit 0
 }
 
-[SimulateKeyboardInput.KeyboardForm]::Run()
+[SimulateKeyboardInput.Ui.AppHost]::Run()
